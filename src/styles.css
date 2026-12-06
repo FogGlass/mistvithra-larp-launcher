@@ -1050,6 +1050,11 @@ textarea {
   word-break: break-all;
 }
 
+.empty-actions {
+  justify-content: center;
+  margin-top: var(--space-3);
+}
+
 .gpu-line {
   display: flex;
   align-items: center;

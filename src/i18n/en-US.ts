@@ -234,6 +234,12 @@ export const enUS: Dict = {
     installManual: "Choose a folder…",
     installNone: "No usable install yet.",
     installNoneHint: "Extract a complete package into the scan folder, or install from a local FULL zip.",
+    installGet: "Get larp",
+    installGetHint:
+      "You need the larp runtime itself: open the releases page, pick the FULL zip for your GPU, then put the extracted Larp folder in the scan location.",
+    installGetGithub: "GitHub releases",
+    installGetCodeberg: "Codeberg mirror",
+    installGetDocs: "Official docs",
     installLocal: "Local package",
     installLocalNone: "No local FULL package found.",
     installFromPackage: "Install from this package…",

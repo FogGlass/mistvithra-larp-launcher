@@ -235,6 +235,12 @@ export const zhCN = {
     installManual: "手动指定目录…",
     installNone: "还没有可用的安装。",
     installNoneHint: "把完整包解压到扫描目录，或从本地 FULL 包安装。",
+    installGet: "获取 larp",
+    installGetHint:
+      "larp 本体需要你自己下载：打开发布页，按显卡选择 FULL 压缩包，解压后把 Larp 文件夹放到扫描位置。",
+    installGetGithub: "GitHub 发布页",
+    installGetCodeberg: "Codeberg 镜像",
+    installGetDocs: "官方文档",
     installLocal: "本地安装包",
     installLocalNone: "没有找到本地 FULL 安装包。",
     installFromPackage: "从此包安装…",

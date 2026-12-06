@@ -8,6 +8,38 @@ Windows 10/11 (x64) 的 **larp** 兼容层图形化启动器。基于 Tauri 2 + 
 
 ---
 
+## 先准备 larp 本体（必需）
+
+本仓库只是启动器，**larp 运行目录与游戏文件都要你自己准备**，启动器不会替你下载。
+
+1. 打开 **[gamingwithhomie/larp Releases](https://github.com/gamingwithhomie/larp/releases)**。
+2. 按显卡选通道：
+   - **NVIDIA** → 最新稳定版（标题带 `[Stable]`），下载 `larp-vX.Y.Z-windows-nvidia-FULL.zip`
+   - **AMD Radeon** → 最新的 `-amd` 预发布版，下载 `larp-vX.Y.Z-windows-amd-FULL.zip`
+3. 解压得到一个 `Larp` 文件夹，里面应当有 `configure.cmd`、`series-s.cmd`、`series-x.cmd`、`bin\larp.exe`。
+4. 把它放到启动器的扫描目录下（默认 `D:\Grand Theft Auto VI\larp`），启动器会自动列出，也可手动指定。
+5. 游戏本体自备：一个含 `game_scarlett_master.exe` 与 `.rpf` 的完整目录。
+
+> **GitHub 打不开时**用镜像：<https://codeberg.org/gamingwithhomie/larp>
+> **已经有本地 FULL 压缩包**时无需联网：在启动器「目录与组件 → 本地安装包」里直接解压安装。
+
+### 官方文档
+
+| 文档 | 内容 |
+|---|---|
+| [setup-and-quickstart.md](https://github.com/gamingwithhomie/larp/blob/main/docs/setup-and-quickstart.md) | 目录结构、首次启动、显存预设、存档迁移 |
+| [environment-variables.md](https://github.com/gamingwithhomie/larp/blob/main/docs/environment-variables.md) | 全部 `larp.exe` 命令与 `LARP_*` 变量 |
+| [releases.md](https://github.com/gamingwithhomie/larp/blob/main/docs/releases.md) | 通道区别、FULL / UPDATE 包、SHA-256 校验 |
+| [troubleshooting-and-crashes.md](https://github.com/gamingwithhomie/larp/blob/main/docs/troubleshooting-and-crashes.md) | 退出码、崩溃偏移与修复 |
+
+### 三步上手
+
+1. 按上面的步骤准备好 `Larp` 文件夹。
+2. 打开本启动器 →「目录与组件」确认运行目录；NVIDIA 用户建议先在「概览与启动」把着色器堆设为 1024 / 2048 MiB。
+3. 回「概览与启动」按 **启动游戏**。首次启动或清空缓存后，请等窗口顶部着色器编译进度条走完，键鼠与手柄输入才会恢复。
+
+---
+
 ## 功能
 
 **概览与启动**

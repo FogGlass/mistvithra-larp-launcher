@@ -123,4 +123,10 @@ cargo tauri build      # Release 构建
 | NVIDIA DLSS | NVIDIA/DLSS | NVIDIA RTX SDKs License |
 | AMD FidelityFX FSR | GPUOpen FidelityFX-SDK | FidelityFX SDK License（允许二进制再分发） |
 
-本项目自身的许可尚未指定（未附 LICENSE 即默认保留所有权利），如需开源请先补充许可证文件。
+### 本项目许可
+
+本项目以 **MIT** 许可发布，全文见 [LICENSE](LICENSE)。
+可自由使用、修改、再分发（含商业用途），只需在副本中保留版权与许可声明。
+
+它只是一个方便地修改 larp 兼容层设置、并启动游戏的启动器：不包含 larp 本体，
+不包含也不处理任何游戏文件。

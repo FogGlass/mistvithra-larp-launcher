@@ -1,0 +1,267 @@
+//! Building the launch command line and environment, and starting the title.
+//!
+//! The stock `series-x.cmd` / `series-s.cmd` wrappers run `bin\launch.ps1`, which
+//! wipes every inherited `LARP_*` variable and then hard-codes `cache\` and
+//! `data\` next to the package. This module reproduces exactly what that script
+//! ends up executing, but keeps the launcher's configured directories and
+//! settings, which is what makes redirected data/cache folders work.
+
+use crate::config::{Config, RunRecord};
+use crate::hardware;
+use crate::ini;
+use crate::paths;
+use crate::sys;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+pub struct LaunchPlan {
+    pub exe: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
+    pub log: PathBuf,
+    pub console: String,
+    pub budget: String,
+}
+
+/// `series-x` or `series-s`, resolving `auto` against the detected VRAM.
+pub fn resolve_console(config: &Config, vram_mb: u64) -> String {
+    match config.console_preset.as_str() {
+        "series-x" | "series-s" => config.console_preset.clone(),
+        _ => hardware::recommended_console(vram_mb).to_string(),
+    }
+}
+
+/// Stream budget in MB, or `default` for "no limit / keep the title's own".
+pub fn resolve_budget(config: &Config, vram_mb: u64) -> String {
+    match config.stream_budget.trim() {
+        "" | "auto" => hardware::recommended_stream_budget(vram_mb).to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// larp's UI language tag for the launcher's language setting.
+pub fn larp_language(app_language: &str) -> &'static str {
+    match app_language {
+        "en-US" | "en" => "en",
+        _ => "zh-CN",
+    }
+}
+
+/// Reads the frame-rate cap from `options.ini`, defaulting to 60 as shipped.
+pub fn frame_rate(install: &Path) -> String {
+    let doc = ini::read_file(&install.join("options.ini"));
+    let value = doc
+        .entries
+        .iter()
+        .find(|entry| entry.key.eq_ignore_ascii_case("frame_rate"))
+        .map(|entry| entry.value.clone())
+        .unwrap_or_else(|| "60".into());
+    match value.as_str() {
+        "30" | "40" | "60" => value,
+        _ => "60".into(),
+    }
+}
+
+/// Assembles everything needed to start the title, and syncs `options.ini`.
+pub fn build_plan(
+    config: &Config,
+    install: &Path,
+    vram_mb: u64,
+) -> Result<LaunchPlan, String> {
+    let exe = install.join("bin").join("larp.exe");
+    if !exe.is_file() {
+        return Err("找不到 bin\\larp.exe，请重新选择 Larp 运行目录。".into());
+    }
+    let game_dir = PathBuf::from(config.game_dir.trim());
+    let title = install_text(&game_dir.join("game_scarlett_master.exe"));
+    if !game_dir.join("game_scarlett_master.exe").is_file() {
+        return Err(format!(
+            "游戏目录里没有 game_scarlett_master.exe：{}",
+            game_dir.display()
+        ));
+    }
+
+    let console = resolve_console(config, vram_mb);
+    let budget = resolve_budget(config, vram_mb);
+    let frame_rate = frame_rate(install);
+    let wait = config.pipeline_wait_ms;
+
+    // Keep options.ini in step so series-x.cmd / series-s.cmd behave the same.
+    let _ = ini::write_options(
+        &install.join("options.ini"),
+        &frame_rate,
+        &budget,
+        &wait.to_string(),
+    );
+
+    let mut args: Vec<String> = vec!["run".into(), title, "--execute".into()];
+    if console == "series-s" {
+        args.push("--console".into());
+        args.push("series-s".into());
+    }
+    if budget != "default" {
+        args.push("--stream-budget".into());
+        args.push(budget.clone());
+    }
+    if config.skip_intro {
+        args.push("--".into());
+        args.push("-skipToIIS".into());
+    }
+
+    let data = paths::data_dir(config, install);
+    let cache = paths::cache_dir(config, install);
+    let _ = std::fs::create_dir_all(paths::data_dir(config, install));
+    let _ = std::fs::create_dir_all(paths::cache_dir(config, install));
+    let _ = std::fs::create_dir_all(crate::logs::logs_dir(install));
+
+    let mut env: Vec<(String, String)> = vec![
+        ("LARP_GAME_DIR".into(), game_dir.to_string_lossy().to_string()),
+        ("LARP_CACHE_DIR".into(), cache.to_string_lossy().to_string()),
+        ("LARP_DATA_DIR".into(), data.to_string_lossy().to_string()),
+        ("LARP_FRAME_RATE".into(), frame_rate),
+        ("LARP_LANGUAGE".into(), larp_language(&config.language).into()),
+        // The defaults the stock launch.ps1 applies; `extraEnv` can override them.
+        ("LARP_DS_TRIGGERS".into(), "1".into()),
+        ("LARP_PROMPTS".into(), "auto".into()),
+        ("LARP_TRAINER".into(), "1".into()),
+    ];
+    if wait > 0 {
+        env.push(("LARP_PIPELINE_WAIT_MS".into(), wait.to_string()));
+    }
+    if install.join("bin").join("dlss").is_dir() {
+        env.push((
+            "LARP_DLSS_PATH".into(),
+            install.join("bin").join("dlss").to_string_lossy().to_string(),
+        ));
+    }
+    if install.join("bin").join("fsr").is_dir() {
+        env.push((
+            "LARP_FSR_PATH".into(),
+            install.join("bin").join("fsr").to_string_lossy().to_string(),
+        ));
+    }
+    for (key, value) in &config.extra_env {
+        if !key.starts_with("LARP_") || value.trim().is_empty() {
+            continue;
+        }
+        let value = value.trim().to_string();
+        if let Some(slot) = env.iter_mut().find(|(name, _)| name == key) {
+            slot.1 = value;
+        } else {
+            env.push((key.clone(), value));
+        }
+    }
+
+    Ok(LaunchPlan {
+        exe,
+        args,
+        cwd: install.to_path_buf(),
+        env,
+        log: crate::logs::logs_dir(install).join("play.log"),
+        console,
+        budget,
+    })
+}
+
+/// Path as a plain string safe to hand to a command line.
+fn install_text(path: &Path) -> String {
+    path.to_string_lossy().to_string()
+}
+
+/// Starts the title. Output is redirected to `logs\play.log` like the stock script.
+pub fn spawn(plan: &LaunchPlan) -> Result<Child, String> {
+    let stdout = std::fs::File::create(&plan.log)
+        .map_err(|e| format!("无法写入日志文件 {}：{e}", plan.log.display()))?;
+    let stderr_path = plan.log.with_extension("log.err");
+    let stderr = std::fs::File::create(&stderr_path)
+        .map_err(|e| format!("无法写入日志文件 {}：{e}", stderr_path.display()))?;
+
+    let mut command = Command::new(&plan.exe);
+    command
+        .args(&plan.args)
+        .current_dir(&plan.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr))
+        .creation_flags(sys::CREATE_NO_WINDOW);
+    // Inherited LARP_* variables would leak into the run: the stock launcher
+    // clears them, and so do we.
+    let inherited: Vec<String> = std::env::vars()
+        .map(|(key, _)| key)
+        .filter(|key| key.starts_with("LARP_"))
+        .collect();
+    for key in inherited {
+        command.env_remove(key);
+    }
+    for (key, value) in &plan.env {
+        command.env(key, value);
+    }
+    command
+        .spawn()
+        .map_err(|e| format!("启动 larp.exe 失败：{e}"))
+}
+
+/// True when a larp.exe process exists, whether we started it or not.
+pub fn is_game_running() -> bool {
+    !sys::process_pids("larp.exe").is_empty()
+}
+
+/// Builds the record shown on the diagnostics page.
+pub fn run_record(
+    code: i32,
+    started_at: i64,
+    console: &str,
+    version: &str,
+    data: &Path,
+    game_id: &str,
+    log: &Path,
+) -> RunRecord {
+    RunRecord {
+        exit_code: code,
+        hex: format!("0x{:08X}", code as u32),
+        started_at,
+        ended_at: chrono::Local::now().timestamp(),
+        console: console.to_string(),
+        version: version.to_string(),
+        crash_offset: crate::logs::crash_offset(data, game_id),
+        log_path: log.to_string_lossy().to_string(),
+        closed_early: false,
+    }
+}
+
+/// Leaves a detached watcher behind that records the game's exit code.
+///
+/// This is only used when the launcher closes itself right after starting the
+/// game: the next start reads the marker file and completes the run record.
+pub fn spawn_exit_watcher(pid: u32, marker: &Path, started_at: i64) {
+    if let Some(parent) = marker.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let script = format!(
+        "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue;\
+         if ($p) {{ try {{ $p.WaitForExit() }} catch {{ }} }};\
+         $code = -1;\
+         if ($p) {{ try {{ $code = $p.ExitCode }} catch {{ }} }};\
+         $o = [ordered]@{{ exitCode = $code; startedAt = {started_at}; endedAt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }};\
+         $o | ConvertTo-Json -Compress | Set-Content -LiteralPath '{path}' -Encoding utf8",
+        pid = pid,
+        started_at = started_at,
+        path = marker.to_string_lossy().replace('\'', "''")
+    );
+    let _ = Command::new(crate::sys::shell())
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
+        .creation_flags(crate::sys::CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}

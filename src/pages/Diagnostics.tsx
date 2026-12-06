@@ -1,0 +1,559 @@
+import { useEffect, useState } from "react";
+import { useApp } from "../lib/app-context";
+import { useT } from "../i18n";
+import { api } from "../lib/api";
+import { formatBytes, formatTimestamp, formatTime } from "../lib/format";
+import { codeTable, diagnose } from "../lib/diagnostics";
+import {
+  Badge,
+  Button,
+  Card,
+  Empty,
+  Modal,
+  Note,
+  Progress,
+  Row,
+  Segmented,
+  Stat,
+  Switch,
+} from "../components/ui";
+
+const INTERVALS = [0, 5, 15, 30, 60, 360];
+
+/** larp's logs are coloured with ANSI escapes; the viewer shows plain text. */
+const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+const plain = (text: string) => text.replace(ANSI, "");
+
+export function Diagnostics() {
+  const { data, busy, run, setData, updatePrefs, toast } = useApp();
+  const { t, lang } = useT();
+  const [logTab, setLogTab] = useState<"play" | "launcher" | "crash">("play");
+  const [logText, setLogText] = useState("");
+  const [logError, setLogError] = useState("");
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [zipPath, setZipPath] = useState("");
+  const [customInterval, setCustomInterval] = useState(String(data.config.update.customIntervalMinutes));
+
+  const update = data.update;
+  const config = data.config;
+  const prefs = config.update;
+  const run0 = data.lastRun;
+  const diagnosis = diagnose(run0, lang);
+  const table = codeTable(lang);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .logTail(logTab)
+      .then((text) => {
+        if (!alive) return;
+        setLogText(plain(text));
+        setLogError("");
+      })
+      .catch((cause) => {
+        if (!alive) return;
+        setLogText("");
+        setLogError(String(cause));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [logTab, data.lastRun?.endedAt]);
+
+  const customActive = !INTERVALS.slice(1).includes(prefs.intervalMinutes) && prefs.intervalMinutes > 0;
+
+  return (
+    <div className="stack">
+      <Card
+        title={t("diag.title")}
+        actions={
+          run0 ? (
+            <Badge tone={diagnosis.severity === "ok" ? "ok" : diagnosis.severity === "warn" ? "warn" : "error"}>
+              {run0.hex || t("diag.exitZero")}
+            </Badge>
+          ) : null
+        }
+      >
+        {!run0 ? (
+          <Empty>{t("diag.noRun")}</Empty>
+        ) : (
+          <>
+            <div className="run-head">
+              <div className={`run-code ${run0.exitCode === 0 ? "is-ok" : "is-bad"}`}>
+                <span className="run-code-value">{run0.exitCode}</span>
+                <span className="run-code-hex">{run0.hex || "0x00000000"}</span>
+              </div>
+              <div className="run-summary">
+                <div className="run-title">{diagnosis.title}</div>
+                <div className="run-meaning">{diagnosis.meaning}</div>
+              </div>
+            </div>
+
+            {run0.closedEarly ? <Note tone="warn">{t("diag.closedEarly")}</Note> : null}
+            {run0.crashOffset ? (
+              <Note tone="info">{t("diag.crashOffset", { value: run0.crashOffset })}</Note>
+            ) : null}
+
+            {diagnosis.steps.length > 0 ? (
+              <div className="advice">
+                <div className="advice-title">{t("diag.advice")}</div>
+                <ol className="advice-list">
+                  {diagnosis.steps.map((step) => (
+                    <li key={step}>{step}</li>
+                  ))}
+                </ol>
+              </div>
+            ) : run0.exitCode === 0 ? (
+              <Note tone="ok">{t("diag.normalExit")}</Note>
+            ) : null}
+
+            <div className="stat-grid">
+              <Stat label={t("diag.console")} value={run0.console || "—"} />
+              <Stat label={t("diag.version")} value={run0.version || "—"} />
+              <Stat label={t("diag.startedAt")} value={formatTimestamp(run0.startedAt)} />
+              <Stat label={t("diag.endedAt")} value={run0.endedAt ? formatTimestamp(run0.endedAt) : "—"} />
+            </div>
+
+            <div className="button-row">
+              <Button
+                icon="folder"
+                onClick={() => run("open-logs", () => api.openPath(data.install?.logsDir ?? ""))}
+                disabled={!data.install}
+              >
+                {t("diag.openLogs")}
+              </Button>
+              <Button
+                icon="folder"
+                onClick={() => run("open-saves", () => api.openPath(data.install?.savesDir ?? ""))}
+                disabled={!data.install}
+              >
+                {t("diag.openSaves")}
+              </Button>
+              <Button
+                icon="download"
+                variant="primary"
+                disabled={busy === "zip" || data.gameRunning}
+                onClick={async () => {
+                  const result = (await run("zip", () => api.zipLogs())) as
+                    | { zipPath: string }
+                    | undefined;
+                  if (result?.zipPath) {
+                    setZipPath(result.zipPath);
+                    toast(t("diag.zipDone", { path: result.zipPath }), "ok");
+                  }
+                }}
+              >
+                {busy === "zip" ? t("diag.zipWorking") : t("diag.zipLogs")}
+              </Button>
+              {zipPath ? (
+                <Button variant="ghost" onClick={() => api.openPath(zipPath)}>
+                  {t("diag.openZip")}
+                </Button>
+              ) : null}
+            </div>
+            <div className="muted small">{t("diag.zipHint")}</div>
+          </>
+        )}
+      </Card>
+
+      <Card title={t("diag.knownCodes")}>
+        <table className="table">
+          <thead>
+            <tr>
+              <th scope="col">{t("diag.code")}</th>
+              <th scope="col">{t("diag.hex")}</th>
+              <th scope="col">{t("diag.meaning")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {table.map((row) => (
+              <tr key={row.code}>
+                <td className="mono">{row.code}</td>
+                <td className="mono">{row.hex}</td>
+                <td>{row.meaning}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Card>
+
+      <Card
+        title={t("update.blockTitle")}
+        subtitle={update.message}
+        actions={
+          <Badge
+            tone={
+              update.status === "uptodate"
+                ? "ok"
+                : update.status === "failed" || update.status === "blocked"
+                  ? "error"
+                  : update.status === "available" || update.status === "ready"
+                    ? "warn"
+                    : "neutral"
+            }
+          >
+            {t(`update.status${statusSuffix(update.status)}`)}
+          </Badge>
+        }
+      >
+        <div className="stat-grid">
+          <Stat label={t("update.current")} value={config.installedVersion || "—"} />
+          <Stat
+            label={t("update.latest")}
+            value={
+              update.availableVersion
+                ? `v${update.availableVersion}`
+                : update.release
+                  ? `v${update.release.version}`
+                  : "—"
+            }
+            tone={update.availableVersion ? "warn" : undefined}
+          />
+          <Stat label={t("update.lastCheck")} value={formatTimestamp(update.lastCheck)} />
+          <Stat label={t("update.nextCheck")} value={formatTime(update.nextCheck)} />
+        </div>
+
+        {update.status === "downloading" ? (
+          <div className="download-block">
+            <div className="download-line">
+              <span className="mono">{update.assetName || "—"}</span>
+              <span className="muted">
+                {formatBytes(update.downloaded)} / {formatBytes(update.total)}
+              </span>
+            </div>
+            <Progress value={update.progress} label={t("update.statusDownloading")} />
+          </div>
+        ) : null}
+
+        {update.pending ? (
+          <Note tone="info">
+            {update.applyAfter > 0
+              ? t("update.pendingApplyAt", {
+                  time: formatTime(update.applyAfter),
+                })
+              : t("update.pendingManual")}
+          </Note>
+        ) : null}
+
+        {update.prereleaseChannel ? <Note tone="warn">{t("update.prerelease")}</Note> : null}
+        {update.needsShaderRebuild ? <Note tone="warn">{t("update.shaderRebuild")}</Note> : null}
+        {update.needsCacheClear ? (
+          <Note tone="warn">
+            {t("update.cacheClearHint")}
+            <Button
+              size="sm"
+              variant="danger"
+              onClick={async () => {
+                const next = await run("cache-amd", () => api.cacheClear(true));
+                if (next) setData(next as typeof data);
+              }}
+            >
+              {t("update.clearCacheNow")}
+            </Button>
+          </Note>
+        ) : null}
+        {update.backoffUntil > 0 ? (
+          <Note tone="warn">
+            {t("update.rateLimited", {
+              time: formatTime(update.backoffUntil),
+              reason: update.backoffReason || update.message,
+            })}
+          </Note>
+        ) : null}
+        {update.rateRemaining >= 0 ? (
+          <div className="muted small">{t("update.rateLimit", { value: update.rateRemaining })}</div>
+        ) : null}
+        {update.release && update.release.shaMap && Object.keys(update.release.shaMap).length === 0 ? (
+          <Note tone="warn">{t("update.missingSha")}</Note>
+        ) : null}
+        {data.gameRunning ? <Note tone="warn">{t("update.disabledDuringGame")}</Note> : null}
+
+        <div className="button-row">
+          <Button
+            icon="refresh"
+            disabled={busy === "check" || data.gameRunning}
+            onClick={() => run("check", () => api.updateCheck())}
+          >
+            {busy === "check" ? t("update.statusChecking") : t("update.checkNow")}
+          </Button>
+          {(update.status === "available" || update.status === "failed") && !update.pending ? (
+            <Button icon="download" onClick={() => run("download", () => api.updateDownload())}>
+              {t("update.download")}
+            </Button>
+          ) : null}
+          {update.pending ? (
+            <Button
+              variant="primary"
+              disabled={busy === "apply"}
+              onClick={async () => {
+                const next = (await run("apply", () => api.updateApply(true))) as typeof data | undefined;
+                if (next) {
+                  setData(next);
+                  toast(t("toast.done"), "ok");
+                }
+              }}
+            >
+              {t("update.applyNow")}
+            </Button>
+          ) : null}
+          {update.release ? (
+            <Button icon="external" onClick={() => setNotesOpen(true)}>
+              {t("update.viewNotes")}
+            </Button>
+          ) : null}
+          {update.availableVersion ? (
+            <Button
+              variant="ghost"
+              onClick={async () => {
+                const next = (await run("skip", () => api.updateSkip(update.availableVersion))) as
+                  | typeof data
+                  | undefined;
+                if (next) setData(next);
+              }}
+            >
+              {t("update.skip")}
+            </Button>
+          ) : null}
+          <Button
+            icon="undo"
+            variant="ghost"
+            disabled={busy === "rollback" || data.gameRunning}
+            onClick={async () => {
+              const next = (await run("rollback", () => api.updateRollback())) as typeof data | undefined;
+              if (next) {
+                setData(next);
+                toast(t("toast.done"), "ok");
+              }
+            }}
+          >
+            {t("update.rollback")}
+          </Button>
+        </div>
+
+        <div className="prefs">
+          <Row label={t("update.channel")} description={t("update.channelHint")}>
+            <Segmented
+              ariaLabel={t("update.channel")}
+              value={config.channel}
+              onChange={(value) =>
+                run("channel", async () => {
+                  const next = await api.setChannel(value, true);
+                  setData(next);
+                })
+              }
+              options={[
+                { value: "nvidia", label: t("update.channelNvidia") },
+                { value: "amd", label: t("update.channelAmd") },
+              ]}
+            />
+          </Row>
+
+          <Row label={t("update.interval")}>
+            <div className="button-row">
+              <select
+                className="select"
+                value={customActive ? -1 : prefs.intervalMinutes}
+                onChange={(event) => {
+                  const value = Number(event.target.value);
+                  if (value === -1) {
+                    updatePrefs({ intervalMinutes: Math.max(5, prefs.customIntervalMinutes) });
+                  } else {
+                    updatePrefs({ intervalMinutes: value });
+                  }
+                }}
+                aria-label={t("update.interval")}
+              >
+                <option value={0}>{t("update.intervalOff")}</option>
+                <option value={5}>5 {t("update.minutes")}</option>
+                <option value={15}>15 {t("update.minutes")}</option>
+                <option value={30}>30 {t("update.minutes")}</option>
+                <option value={60}>60 {t("update.minutes")}</option>
+                <option value={360}>360 {t("update.minutes")}</option>
+                <option value={-1}>{t("update.intervalCustom")}</option>
+              </select>
+              {customActive ? (
+                <input
+                  className="input input-narrow"
+                  type="number"
+                  min={5}
+                  value={customInterval}
+                  aria-label={t("update.customMinutes")}
+                  onChange={(event) => setCustomInterval(event.target.value)}
+                  onBlur={() => {
+                    const value = Math.max(5, Number(customInterval) || 5);
+                    setCustomInterval(String(value));
+                    updatePrefs({ intervalMinutes: value, customIntervalMinutes: value });
+                  }}
+                />
+              ) : null}
+            </div>
+          </Row>
+
+          <Row label={t("update.checkOnStartup")}>
+            <Switch
+              label={t("update.checkOnStartup")}
+              checked={prefs.checkOnStartup}
+              onChange={(next) => updatePrefs({ checkOnStartup: next })}
+            />
+          </Row>
+          <Row label={t("update.autoDownload")}>
+            <Switch
+              label={t("update.autoDownload")}
+              checked={prefs.autoDownload}
+              onChange={(next) => updatePrefs({ autoDownload: next })}
+            />
+          </Row>
+          <Row label={t("update.autoApply")}>
+            <Switch
+              label={t("update.autoApply")}
+              checked={prefs.autoApply}
+              onChange={(next) => updatePrefs({ autoApply: next })}
+            />
+          </Row>
+          <Row label={t("update.applyDelay")}>
+            <Segmented
+              ariaLabel={t("update.applyDelay")}
+              value={prefs.applyDelayMinutes}
+              onChange={(value) => updatePrefs({ applyDelayMinutes: Number(value) })}
+              options={[
+                { value: 0, label: "0" },
+                { value: 10, label: `10 ${t("update.minutes")}` },
+                { value: 30, label: `30 ${t("update.minutes")}` },
+                { value: 60, label: `60 ${t("update.minutes")}` },
+              ]}
+            />
+          </Row>
+          <Row label={t("update.applyOnLaunchOnly")}>
+            <Switch
+              label={t("update.applyOnLaunchOnly")}
+              checked={prefs.applyOnLaunchOnly}
+              onChange={(next) => updatePrefs({ applyOnLaunchOnly: next })}
+            />
+          </Row>
+          <Row label={t("update.backupKeep")}>
+            <input
+              className="input input-narrow"
+              type="number"
+              min={1}
+              max={20}
+              value={prefs.backupKeep}
+              aria-label={t("update.backupKeep")}
+              onChange={(event) => updatePrefs({ backupKeep: Math.max(1, Number(event.target.value) || 1) })}
+            />
+          </Row>
+        </div>
+
+        <div className="backup-block">
+          <div className="backup-title">{t("update.backupList")}</div>
+          {update.backups.length === 0 ? (
+            <div className="muted small">{t("update.noBackups")}</div>
+          ) : (
+            <ul className="backup-list">
+              {update.backups.map((backup) => (
+                <li key={backup.version}>
+                  <span className="mono">v{backup.version}</span>
+                  <span className="muted">
+                    {formatBytes(backup.size)} · {formatTimestamp(backup.created)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </Card>
+
+      <Card
+        title={t("diag.logTitle")}
+        actions={
+          <div className="button-row">
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={async () => {
+                const text = await api.logTail(logTab);
+                setLogText(plain(text));
+              }}
+            >
+              {t("common.refresh")}
+            </Button>
+            <Button
+              size="sm"
+              icon="folder"
+              disabled={!data.install}
+              onClick={() => run("open-logs", () => api.openPath(data.install?.logsDir ?? ""))}
+            >
+              {t("diag.openLogs")}
+            </Button>
+          </div>
+        }
+      >
+        <div className="tabs" role="tablist" aria-label={t("diag.logTitle")}>
+          {(["play", "launcher", "crash"] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              role="tab"
+              aria-selected={logTab === tab}
+              className={`tab ${logTab === tab ? "is-active" : ""}`}
+              onClick={() => setLogTab(tab)}
+            >
+              {tab === "play" ? t("diag.playLog") : tab === "launcher" ? t("diag.launcherLog") : t("diag.crashLog")}
+            </button>
+          ))}
+        </div>
+        <pre className="log-view" tabIndex={0} aria-label={t("diag.logTitle")}>
+          {logText.trim().length > 0 ? logText : t("diag.empty")}
+        </pre>
+        {logError ? <Note tone="error">{logError}</Note> : null}
+      </Card>
+
+      <Modal
+        open={notesOpen}
+        title={t("update.notesTitle", { version: update.release?.tag ?? "" })}
+        onClose={() => setNotesOpen(false)}
+        width={720}
+        footer={
+          <Button variant="ghost" onClick={() => setNotesOpen(false)}>
+            {t("common.close")}
+          </Button>
+        }
+      >
+        <div className="notes-meta">
+          <Badge tone="neutral">{update.release?.tag}</Badge>
+          {update.release?.cacheLabel ? (
+            <Badge tone={update.release.cacheLabel === "FULL" ? "warn" : "ok"}>
+              {t("update.cacheLabel")}: {update.release.cacheLabel}
+            </Badge>
+          ) : null}
+          <span className="muted small">{formatTimestamp(Date.parse(update.release?.publishedAt ?? "") / 1000)}</span>
+        </div>
+        <pre className="notes-view">{update.release?.notes || "—"}</pre>
+        {update.release ? (
+          <div className="button-row">
+            <Button icon="external" onClick={() => api.openUrl(update.release!.htmlUrl)}>
+              GitHub
+            </Button>
+          </div>
+        ) : null}
+      </Modal>
+    </div>
+  );
+}
+
+function statusSuffix(status: string): string {
+  const map: Record<string, string> = {
+    idle: "Idle",
+    checking: "Checking",
+    uptodate: "Uptodate",
+    available: "Available",
+    downloading: "Downloading",
+    ready: "Ready",
+    applying: "Applying",
+    updated: "Updated",
+    failed: "Failed",
+    skipped: "Skipped",
+    deferred: "Deferred",
+    blocked: "Blocked",
+  };
+  return map[status] ?? "Idle";
+}

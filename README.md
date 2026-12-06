@@ -1,0 +1,119 @@
+# Mistvithra LARP Launcher
+
+Windows 10/11 (x64) 的 **larp** 兼容层图形化启动器。基于 Tauri 2 + Rust 后端 + React/TypeScript 前端，
+单个便携 exe，无需安装。
+
+> 本仓库**不包含、不下载、不解密任何游戏文件**。它只配置并启动用户自备的 larp 运行目录与游戏副本。
+> 与游戏开发商、发行商及 larp 上游项目均无隶属关系。
+
+---
+
+## 功能
+
+**概览与启动**
+- 显示游戏目录（名称 / ID `7952987A` / 路径）并可更换
+- 硬件自检：显卡型号与显存、驱动、内存、CPU、系统；多显卡时提示把 `larp.exe` 设为高性能
+- 状态徽章：替代着色器（含文件数）、D3D12 Agility SDK 版本、NVIDIA 着色器堆当前值、DLSS 版本
+- NVIDIA 着色器堆：一键设为 1024 / 2048 MiB 或恢复默认（UAC 提权调用 `larp.exe nv-profile`）
+- 主机预设（自动推荐 / Series X / Series S）、流式显存预算、`LARP_PIPELINE_WAIT_MS`、`LARP_SKIP_INTRO`
+- 启动游戏（复用官方 `series-*.cmd` 的最终命令行与环境变量），可选启动后自动关闭启动器
+
+**目录与组件**
+- 游戏目录、存档与数据目录（默认 `Larp\data`）、着色器缓存目录（默认 `Larp\cache`），均支持打开 / 浏览 / 重置默认
+- 扫描并列出候选运行目录（须含 `configure.cmd`、`series-s.cmd`、`series-x.cmd`、`bin\larp.exe`），缺文件时逐项提示
+- 缓存统计：可清理缓存、管线缓存（保留）、一键清空（二次确认，运行中禁用）
+- 官方组件：D3D12 Agility SDK（NuGet）、NVIDIA DLSS（NVIDIA/DLSS）、AMD FSR（GPUOpen），
+  写入前用 **WinVerifyTrust** 校验签名主体，不符则拒绝
+
+**日志与诊断**
+- 最近一次运行的退出码、十六进制、`crashes.log` 崩溃偏移，并按官方文档给出可执行建议
+- 常见退出码速查表
+- 一键打包脱敏日志（`larp.exe zip-logs`）、打开日志 / 存档目录、日志尾部查看
+
+**自动更新**（针对 larp 本体）
+- 检查间隔 5/15/30/60 分钟、6 小时或自定义（最小 5 分钟），修改即时生效（tokio 定时器，设置变更即重置）
+- `GET /repos/gamingwithhomie/larp/releases`，按通道过滤取最新非预发布；ETag / If-None-Match；
+  依据 `X-RateLimit-Remaining`、`Retry-After` 退避到下一个整点；GitHub 不可用时回退 Codeberg 镜像
+- 资产选择：当前通道 UPDATE → 独立 `larp.exe` → 仅在无可用安装且无本地 FULL 包时下载 FULL
+- 断点续传 + 进度；解析发布说明中的 SHA-256 并比对，缺失或不符即中止
+- 替换前备份到 `backup\<版本>\`（保留数量可设）；临时文件 + 原子重命名，失败回滚
+- 自动下载 / 自动应用独立开关、应用延迟、仅在点击启动时应用、跳过指定版本、查看更新日志、回滚
+
+---
+
+## 技术栈
+
+| 层 | 选择 |
+|---|---|
+| 外壳 | Tauri 2（WebView2，单文件 exe，前端资源编译期嵌入） |
+| 后端 | Rust 2021，直接声明少量 Win32 ABI（无额外 Win32 绑定库） |
+| 前端 | React 19 + TypeScript + Vite，手写设计系统（浅色/深色，简中/英文） |
+
+Windows 相关能力全部来自手写 FFI：`WinVerifyTrust`（签名校验）、`ShellExecuteExW`（UAC 提权）、
+`MoveFileExW`（原子替换）、`GetDiskFreeSpaceExW` / `GetVolumeInformationW`（空间与文件系统判定）、
+`CreateToolhelp32Snapshot`（进程检测）、`GetFileVersionInfoW`（组件版本）。
+
+---
+
+## 开发与构建
+
+前置：Windows 10/11 x64、Rust stable、Node.js 20+、Microsoft Edge WebView2 运行时。
+
+```powershell
+npm install
+npm run dev            # 仅前端（Vite，http://localhost:1420）
+cargo tauri dev        # 前端 + 后端，开发窗口
+cargo tauri build      # Release 构建
+```
+
+产物：`src-tauri/target/release/mistvithra-larp-launcher.exe`（单文件便携版，可直接复制分发）。
+
+自定义图标后必须重建：`src-tauri/build.rs` 显式声明了 `icons/*` 的 `rerun-if-changed`，
+否则 `tauri-build` 会沿用旧的 Windows 资源（exe 文件图标不更新）。
+
+---
+
+## 运行时数据位置
+
+| 内容 | 路径 |
+|---|---|
+| 配置 | `%APPDATA%\Mistvithra-LARP-Launcher\config.json` |
+| 更新状态 | `%APPDATA%\Mistvithra-LARP-Launcher\update-state.json` |
+| 启动器日志 | `<Larp 运行目录>\logs\launcher.log`（会被 `zip-logs` 一并打包） |
+| 镜像日志 | `%APPDATA%\Mistvithra-LARP-Launcher\launcher.log` |
+
+---
+
+## 几个实现决策
+
+- **自定义目录用环境变量，不用目录联接。** larp 官方支持 `LARP_DATA_DIR` / `LARP_CACHE_DIR` /
+  `LARP_GAME_DIR`（见其 `docs/environment-variables.md`），因此直接使用；仍校验目标为本地 NTFS，
+  拒绝网络盘与可移动盘；迁移时校验文件数与总大小一致后才提供"删除旧目录"。
+- **不调用 `series-x.cmd`，而是复刻 `bin\launch.ps1` 的最终命令行。** 该脚本会清空继承的 `LARP_*`
+  并把 cache/data 硬编码回包内，自定义目录会失效。
+- **更新不覆盖用户数据。** 只写 `bin\` 与包内脚本，`options.ini` / `settings.ini` / `controls.ini` /
+  `saves` / `storage` / `data` / `cache` 一律不动。
+- **通道按资产名判断。** 发布标题与正文对所有渠道都提到 Linux/Proton，按正文匹配会把每个版本判成
+  Linux 通道。
+
+---
+
+## 参考来源与许可证
+
+功能思路、命令行参数与 `LARP_*` 环境变量语义参考自：
+
+- [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp) — GPL-3.0-or-later
+- [H-Bole/larp](https://github.com/H-Bole/larp) — GPL-3.0-or-later
+
+**本项目未复制上述项目的源代码**，仅参考其行为与文档，因此不作为 GPL 衍生作品发布。
+相关名称、文档与二进制归各自作者所有。
+
+第三方组件由用户按需从其官方渠道下载到自己的 larp 运行目录，**不随本仓库或构建产物分发**：
+
+| 组件 | 来源 | 许可 |
+|---|---|---|
+| D3D12 Agility SDK | Microsoft（NuGet） | MIT / Microsoft 可再分发清单 |
+| NVIDIA DLSS | NVIDIA/DLSS | NVIDIA RTX SDKs License |
+| AMD FidelityFX FSR | GPUOpen FidelityFX-SDK | FidelityFX SDK License（允许二进制再分发） |
+
+本项目自身的许可尚未指定（未附 LICENSE 即默认保留所有权利），如需开源请先补充许可证文件。

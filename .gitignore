@@ -1,0 +1,19 @@
+# Rust / Tauri build output
+src-tauri/target/
+**/*.rs.bk
+
+# Node / Vite
+node_modules/
+dist/
+.vite/
+
+# Local build logs and scratch captures
+*.log
+build-release.log
+.shots/
+.check/
+
+# OS junk
+Thumbs.db
+desktop.ini
+.DS_Store

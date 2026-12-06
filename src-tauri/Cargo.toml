@@ -1,0 +1,45 @@
+[package]
+name = "larp-launcher"
+version = "1.0.0"
+description = "Mistvithra LARP Launcher - Windows-only launcher for the larp compatibility layer"
+authors = ["Mistvithra"]
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "larp_launcher_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "mistvithra-larp-launcher"
+path = "src/main.rs"
+
+[features]
+default = []
+# Mirrors the feature the Tauri CLI enables for `cargo tauri build`, so a plain
+# `cargo build --features custom-protocol` produces the same embedded-asset binary.
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["time", "sync", "fs", "macros", "rt-multi-thread", "process", "io-util"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "native-tls"] }
+futures-util = "0.3"
+sha2 = "=0.10.9"
+chrono = "0.4"
+winreg = "0.55"
+zip = "4"
+urlencoding = "2"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = "s"
+strip = true

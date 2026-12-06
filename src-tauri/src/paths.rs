@@ -1,0 +1,173 @@
+//! Folder layout: the launcher's own data, the scanned install candidates and
+//! the effective data/cache directories.
+
+use crate::config::{Config, DEFAULT_SCAN_SUBDIR};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+
+/// `%APPDATA%\Mistvithra-LARP-Launcher`
+pub fn app_dir() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("Mistvithra-LARP-Launcher")
+}
+
+pub fn config_path() -> PathBuf {
+    app_dir().join("config.json")
+}
+
+pub fn update_state_path() -> PathBuf {
+    app_dir().join("update-state.json")
+}
+
+pub fn scratch_dir() -> PathBuf {
+    app_dir().join("downloads")
+}
+
+/// The launcher's own log file. It is kept inside the larp install's `logs\`
+/// folder so `larp.exe zip-logs` packs it together with the game logs.
+pub fn launcher_log(install: &Path) -> PathBuf {
+    install.join("logs").join("launcher.log")
+}
+
+pub fn app_log() -> PathBuf {
+    app_dir().join("launcher.log")
+}
+
+/// Folder scanned for install candidates.
+pub fn scan_root(config: &Config) -> PathBuf {
+    if !config.scan_root.trim().is_empty() {
+        return PathBuf::from(config.scan_root.trim());
+    }
+    PathBuf::from(config.game_dir.trim()).join(DEFAULT_SCAN_SUBDIR)
+}
+
+/// Folders that must never be offered as an install.
+const EXCLUDED: [&str; 2] = ["Mistvithra-LARP-Launcher", "larp-launcher"];
+
+pub fn is_excluded(name: &str) -> bool {
+    EXCLUDED.iter().any(|e| e.eq_ignore_ascii_case(name))
+}
+
+/// Files a folder must contain to count as a complete larp runtime.
+pub const REQUIRED: [&str; 4] = ["configure.cmd", "series-s.cmd", "series-x.cmd", "bin\\larp.exe"];
+
+/// Returns the required entries missing from `dir`.
+pub fn missing_files(dir: &Path) -> Vec<String> {
+    REQUIRED
+        .iter()
+        .filter(|entry| {
+            let target = if let Some(rest) = entry.strip_prefix("bin\\") {
+                dir.join("bin").join(rest)
+            } else {
+                dir.join(entry)
+            };
+            !target.is_file()
+        })
+        .map(|entry| entry.to_string())
+        .collect()
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallCandidate {
+    pub path: String,
+    pub name: String,
+    /// True only when every required file exists.
+    pub valid: bool,
+    pub missing: Vec<String>,
+    pub has_data: bool,
+    pub has_cache: bool,
+    pub has_options: bool,
+    pub version: String,
+}
+
+fn candidate(dir: &Path) -> Option<InstallCandidate> {
+    let name = dir.file_name()?.to_string_lossy().to_string();
+    if is_excluded(&name) {
+        return None;
+    }
+    let looks_like_install = dir.join("bin").join("larp.exe").is_file()
+        || dir.join("larp.exe").is_file()
+        || dir.join("configure.cmd").is_file()
+        || dir.join("series-x.cmd").is_file()
+        || dir.join("bin").is_dir();
+    if !looks_like_install {
+        return None;
+    }
+    let missing = missing_files(dir);
+    Some(InstallCandidate {
+        path: dir.to_string_lossy().to_string(),
+        name,
+        valid: missing.is_empty(),
+        missing,
+        has_data: dir.join("data").is_dir(),
+        has_cache: dir.join("cache").is_dir(),
+        has_options: dir.join("options.ini").is_file(),
+        version: crate::install::read_build_label(dir).unwrap_or_default(),
+    })
+}
+
+/// Lists the install candidates directly under `root`, plus `root` itself.
+pub fn scan_installs(root: &Path) -> Vec<InstallCandidate> {
+    let mut found = Vec::new();
+    if let Some(item) = candidate(root) {
+        found.push(item);
+    }
+    if let Ok(entries) = std::fs::read_dir(root) {
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        dirs.sort();
+        for dir in dirs {
+            let name = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if is_excluded(&name) {
+                continue;
+            }
+            if let Some(item) = candidate(&dir) {
+                found.push(item);
+            }
+        }
+    }
+    found.sort_by(|a, b| b.valid.cmp(&a.valid).then(a.name.cmp(&b.name)));
+    found
+}
+
+/// `<install>\data` when the user has not redirected it.
+pub fn default_data_dir(install: &Path) -> PathBuf {
+    install.join("data")
+}
+
+/// `<install>\cache` when the user has not redirected it.
+pub fn default_cache_dir(install: &Path) -> PathBuf {
+    install.join("cache")
+}
+
+pub fn data_dir(config: &Config, install: &Path) -> PathBuf {
+    let custom = config.data_dir.trim();
+    if custom.is_empty() {
+        default_data_dir(install)
+    } else {
+        PathBuf::from(custom)
+    }
+}
+
+pub fn cache_dir(config: &Config, install: &Path) -> PathBuf {
+    let custom = config.cache_dir.trim();
+    if custom.is_empty() {
+        default_cache_dir(install)
+    } else {
+        PathBuf::from(custom)
+    }
+}
+
+/// Where the game's saves live: `<data>\<game id>`.
+pub fn saves_root(data: &Path, game_id: &str) -> PathBuf {
+    data.join(game_id)
+}

@@ -10,6 +10,30 @@ Windows 10/11 (x64) 的 **LARPCITY** 兼容层图形化启动器。基于 Tauri 
 
 ---
 
+## 为什么叫 LARPCITY
+
+上游项目原名 `larp`，为了不让它跟别的 "LARP" 概念（尤其是游戏本体相关的叫法）混淆，
+已改名为 **LARPCITY**：<https://github.com/larpcity/larp>。
+
+本启动器跟着改名（`Mistvithra-LARPCITY-Launcher`），原因只有一个：**让下载的人一眼分清
+"这是启动器"和"那是兼容层本体"**，不会以为装错了东西。功能、用法、存档、配置都没有变化。
+
+改名只发生在**显示名称**上，下面这些是上游的接口约定，仍然保持原名，改名不影响它们：
+
+| 保持不变 | 例子 |
+|---|---|
+| 可执行文件 | `bin\larp.exe` |
+| 运行目录 | `Larp\`（`Larp\bin`、`Larp\data`、`Larp\logs` …） |
+| 环境变量 | `LARP_DATA_DIR`、`LARP_CACHE_DIR`、`LARP_SKIP_INTRO` … |
+| 发布包文件名 | `larp-vX.Y.Z-windows-*.zip`、`larp-logs-*.zip` |
+| 启动参数 | `--console series-s`、`--stream-budget` … |
+| 配置文件键名 | `options.ini` / `settings.ini` / `controls.ini` 里的键 |
+
+从旧版启动器升级时，`%APPDATA%\Mistvithra-LARP-Launcher` 里的配置会在首次启动时
+自动复制到 `%APPDATA%\Mistvithra-LARPCITY-Launcher`，不需要重新设置。
+
+---
+
 ## 先准备 LARPCITY 本体（必需）
 
 本仓库只是启动器，**LARPCITY 运行目录与游戏文件都要你自己准备**，启动器不会替你下载。
@@ -101,6 +125,10 @@ cargo tauri build      # Release 构建
 ```
 
 产物：`src-tauri/target/release/mistvithra-larpcity-launcher.exe`（单文件便携版，可直接复制分发）。
+
+> **必须带 `custom-protocol` 编译。** 少了这个 feature，产物不会内嵌前端资源，
+> 启动后窗口会显示 `localhost:1420` 连接被拒绝的错误页。用
+> `npm run build:release` 即可，不要直接 `cargo build --release` 之后就发布。
 
 自定义图标后必须重建：`src-tauri/build.rs` 显式声明了 `icons/*` 的 `rerun-if-changed`，
 否则 `tauri-build` 会沿用旧的 Windows 资源（exe 文件图标不更新）。

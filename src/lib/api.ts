@@ -46,6 +46,7 @@ export const api = {
   resetDir: (kind: string) => invoke<Bootstrap>("reset_dir", { kind }),
   deleteOldDir: (path: string) => invoke<Bootstrap>("delete_old_dir", { path }),
   launchGame: () => invoke<LaunchReport>("launch_game"),
+  stopGame: () => invoke<Bootstrap>("stop_game"),
   gameStatus: () => invoke<GameStatus>("game_status"),
   zipLogs: () => invoke<ZipResult>("zip_logs"),
   logTail: (kind: "play" | "launcher" | "crash") => invoke<string>("log_tail", { kind }),

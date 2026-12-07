@@ -16,7 +16,8 @@ import {
 } from "../components/ui";
 
 export function Overview() {
-  const { data, busy, run, updateConfig, navigate, openAdvanced, refresh, toast } = useApp();
+  const { data, busy, run, updateConfig, navigate, openAdvanced, refresh, toast, requestStopGame } =
+    useApp();
   const { t, lang } = useT();
   const config = data.config;
   const install = data.install;
@@ -355,13 +356,15 @@ export function Overview() {
               {data.gameRunning ? t("overview.running") : t("overview.firstRunHint")}
             </div>
           </div>
-          <Button variant="primary" size="lg" icon="play" disabled={!canLaunch} onClick={launch}>
-            {busy === "launch"
-              ? t("overview.launching")
-              : data.gameRunning
-                ? t("overview.running")
-                : t("overview.launchButton")}
-          </Button>
+          {data.gameRunning ? (
+            <Button variant="danger" size="lg" icon="close" onClick={requestStopGame}>
+              {t("overview.stopGame")}
+            </Button>
+          ) : (
+            <Button variant="primary" size="lg" icon="play" disabled={!canLaunch} onClick={launch}>
+              {busy === "launch" ? t("overview.launching") : t("overview.launchButton")}
+            </Button>
+          )}
         </div>
       </div>
     </div>

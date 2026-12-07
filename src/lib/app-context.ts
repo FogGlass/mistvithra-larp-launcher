@@ -20,6 +20,8 @@ export interface AppApi {
   refresh: () => Promise<void>;
   toast: (text: string, tone?: Tone) => void;
   openAdvanced: () => void;
+  /** Opens the "stop the game" confirmation. */
+  requestStopGame: () => void;
 }
 
 export const AppContext = createContext<AppApi | null>(null);

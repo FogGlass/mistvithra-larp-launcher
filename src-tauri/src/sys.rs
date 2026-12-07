@@ -45,6 +45,11 @@ extern "system" {
     fn CloseHandle(h: isize) -> i32;
     fn WaitForSingleObject(h: isize, ms: u32) -> u32;
     fn GetExitCodeProcess(h: isize, code: *mut u32) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+    fn TerminateProcess(process: isize, code: u32) -> i32;
+    fn EnumWindows(callback: extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
+    fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+    fn PostMessageW(hwnd: isize, message: u32, wparam: usize, lparam: isize) -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -216,6 +221,10 @@ const TH32CS_SNAPPROCESS: u32 = 0x2;
 const TOKEN_QUERY: u32 = 0x8;
 const TOKEN_ELEVATION_CLASS: u32 = 20;
 const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+const PROCESS_TERMINATE: u32 = 0x0001;
+const SYNCHRONIZE: u32 = 0x0010_0000;
+const WAIT_TIMEOUT: u32 = 0x102;
+const WM_CLOSE: u32 = 0x0010;
 const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
 
 /// NUL-terminated UTF-16 conversion for a string.
@@ -606,9 +615,16 @@ pub fn run_capture(
     for (key, value) in envs {
         cmd.env(key, value);
     }
-    let output = cmd
-        .output()
+    let child = cmd
+        .spawn()
         .map_err(|e| format!("启动 {} 失败：{e}", program.display()))?;
+    let pid = child.id();
+    register_helper(pid);
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("等待 {} 失败：{e}", program.display()));
+    unregister_helper(pid);
+    let output = output?;
     let code = output.status.code().unwrap_or(-1);
     Ok((
         code,
@@ -663,6 +679,74 @@ pub fn run_elevated_wait(program: &Path, arguments: &str, cwd: Option<&Path>) ->
             return Err("无法读取提权进程的退出码。".into());
         }
         Ok(code as i32)
+    }
+}
+
+/// PIDs of the short-lived `larp.exe` calls the launcher makes itself
+/// (`nv-profile`, `config`, `zip-logs`). Without this, such a call looks exactly
+/// like the game host for the ~100 ms it runs, and the UI would claim the game
+/// is running.
+static HELPERS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+fn register_helper(pid: u32) {
+    if let Ok(mut list) = HELPERS.lock() {
+        list.push(pid);
+    }
+}
+
+fn unregister_helper(pid: u32) {
+    if let Ok(mut list) = HELPERS.lock() {
+        list.retain(|candidate| *candidate != pid);
+    }
+}
+
+/// PIDs currently belonging to launcher-invoked `larp.exe` helper calls.
+pub fn helper_pids() -> Vec<u32> {
+    HELPERS.lock().map(|list| list.clone()).unwrap_or_default()
+}
+
+/// True while the process exists (no handle left open).
+pub fn process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+        if handle == 0 {
+            return false;
+        }
+        let result = WaitForSingleObject(handle, 0);
+        CloseHandle(handle);
+        result == WAIT_TIMEOUT
+    }
+}
+
+/// Asks every top-level window of `pid` to close (`WM_CLOSE`).
+pub fn request_close(pid: u32) -> bool {
+    extern "system" fn callback(hwnd: isize, lparam: isize) -> i32 {
+        let target = lparam as u32;
+        let mut owner = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut owner);
+            if owner == target {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+        }
+        1 // keep enumerating
+    }
+    unsafe { EnumWindows(callback, pid as isize) != 0 }
+}
+
+/// Hard kill, only used when a close request is ignored.
+pub fn terminate_process(pid: u32) -> bool {
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if handle == 0 {
+            return false;
+        }
+        let ok = TerminateProcess(handle, 1);
+        CloseHandle(handle);
+        ok != 0
     }
 }
 

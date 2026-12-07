@@ -64,6 +64,7 @@ pub fn run() {
             commands::reset_dir,
             commands::delete_old_dir,
             commands::launch_game,
+            commands::stop_game,
             commands::game_status,
             commands::zip_logs,
             commands::log_tail,

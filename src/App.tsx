@@ -5,7 +5,7 @@ import { AppContext, useApp, type Tone } from "./lib/app-context";
 import { I18nContext, translate, useT, type Lang } from "./i18n";
 import { statusView } from "./lib/update-status";
 import type { Bootstrap, ComponentProgress, Config, GameStatus, UpdatePrefs, UpdateState } from "./types";
-import { Icon } from "./components/ui";
+import { Icon, Button, Modal } from "./components/ui";
 import { Sidebar } from "./components/Sidebar";
 import { Overview } from "./pages/Overview";
 import { Directories } from "./pages/Directories";
@@ -28,6 +28,7 @@ export default function App() {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [toastState, setToastState] = useState<ToastState | null>(null);
   const [progress, setProgress] = useState<ComponentProgress | null>(null);
+  const [stopOpen, setStopOpen] = useState(false);
   const toastId = useRef(0);
 
   const lang: Lang = data?.config.language === "en-US" ? "en-US" : "zh-CN";
@@ -184,6 +185,7 @@ export default function App() {
   );
 
   const openAdvanced = useCallback(() => setAdvancedOpen(true), []);
+  const requestStopGame = useCallback(() => setStopOpen(true), []);
 
   const apiValue = useMemo(() => {
     if (!data) return null;
@@ -198,8 +200,45 @@ export default function App() {
       refresh,
       toast,
       openAdvanced,
+      requestStopGame,
     };
-  }, [data, busy, run, updateConfig, updatePrefs, refresh, toast, openAdvanced]);
+  }, [data, busy, run, updateConfig, updatePrefs, refresh, toast, openAdvanced, requestStopGame]);
+
+  // The process list is the only authority on "is the game running", so poll it:
+  // the watcher of a run started by this launcher is not the only way a game can
+  // end (closed externally, started by series-x.cmd, ...). Poll fast while it is
+  // running so the state cannot stick.
+  const running = data?.gameRunning ?? false;
+  const runningRef = useRef(running);
+  runningRef.current = running;
+  useEffect(() => {
+    let alive = true;
+    let timer = 0;
+    const schedule = (ms: number) => {
+      timer = window.setTimeout(tick, ms);
+    };
+    const tick = async () => {
+      if (!alive) return;
+      let next = 3000;
+      try {
+        const status = await api.gameStatus();
+        if (!alive) return;
+        if (status.running !== runningRef.current) {
+          const refreshed = await api.bootstrap();
+          if (alive) setData(refreshed);
+        }
+        next = status.running ? 2500 : 3000;
+      } catch {
+        // A transient failure just means we try again on the next tick.
+      }
+      if (alive) schedule(next);
+    };
+    schedule(1500);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   const pageTitle =
     page === "overview"
@@ -266,6 +305,31 @@ export default function App() {
               </div>
             </div>
           ) : null}
+          <Modal
+            open={stopOpen}
+            title={t("overview.stopTitle")}
+            onClose={() => setStopOpen(false)}
+            footer={
+              <>
+                <Button variant="ghost" onClick={() => setStopOpen(false)}>
+                  {t("common.cancel")}
+                </Button>
+                <Button
+                  variant="danger"
+                  onClick={async () => {
+                    setStopOpen(false);
+                    const next = await run("stop", () => api.stopGame());
+                    if (next) setData(next as Bootstrap);
+                    toast(t("overview.stopDone"), "ok");
+                  }}
+                >
+                  {t("overview.stopConfirm")}
+                </Button>
+              </>
+            }
+          >
+            <p className="prose">{t("overview.stopBody")}</p>
+          </Modal>
           {toastState ? (
             <div className={`toast toast-${toastState.tone}`} role="status" aria-live="polite">
               <Icon
@@ -307,12 +371,26 @@ function UpdateChip({ onOpen }: { onOpen: () => void }) {
 }
 
 function GameChip() {
-  const { data } = useApp();
+  const { data, requestStopGame } = useApp();
   const { t } = useT();
+  if (!data.gameRunning) {
+    return (
+      <span className="chip chip-plain">
+        <span className="chip-dot dot-plain" aria-hidden="true" />
+        <span>{t("common.ready")}</span>
+      </span>
+    );
+  }
   return (
-    <span className={`chip ${data.gameRunning ? "chip-live" : "chip-plain"}`}>
-      <span className={`chip-dot ${data.gameRunning ? "dot-live" : "dot-plain"}`} aria-hidden="true" />
-      <span>{data.gameRunning ? t("common.running") : t("common.ready")}</span>
-    </span>
+    <button
+      type="button"
+      className="chip chip-live chip-action"
+      onClick={requestStopGame}
+      title={t("overview.stopBody")}
+    >
+      <span className="chip-dot dot-live" aria-hidden="true" />
+      <Icon name="close" size={12} />
+      <span>{t("overview.stopGame")}</span>
+    </button>
   );
 }

@@ -1015,6 +1015,7 @@ pub async fn launch_game(
             config.last_run = Some(record.clone());
         }
         let _ = state.save_config();
+        launcher::clear_game();
         if let Ok(mut runtime) = state.runtime.lock() {
             runtime.game_running = false;
             runtime.pid = None;
@@ -1106,10 +1107,36 @@ pub fn game_status(state: State<'_, AppState>) -> Result<GameStatus, String> {
     let runtime = state.runtime.lock().map_err(|_| "运行状态损坏".to_string())?;
     Ok(GameStatus {
         running: launcher::is_game_running(),
-        pid: runtime.pid,
+        pid: runtime.pid.or_else(launcher::tracked_game),
         started_at: runtime.started_at,
         last_run: runtime.last_exit.clone().or(config.last_run),
     })
+}
+
+/// Ends the running game: closes it politely, then force-kills if needed.
+#[tauri::command]
+pub fn stop_game(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap, String> {
+    let outcome = launcher::stop_game()?;
+    let config = state.snapshot();
+    logs::log_line(
+        install_of(&config).as_deref(),
+        &format!("game stop requested ({outcome})"),
+    );
+    {
+        let mut runtime = state.runtime.lock().map_err(|_| "运行状态损坏".to_string())?;
+        runtime.game_running = false;
+        runtime.pid = None;
+    }
+    let _ = app.emit(
+        "game:state",
+        GameStatus {
+            running: launcher::is_game_running(),
+            pid: launcher::tracked_game(),
+            started_at: 0,
+            last_run: config.last_run.clone(),
+        },
+    );
+    Ok(bootstrap_payload(&app, &state))
 }
 
 #[tauri::command]

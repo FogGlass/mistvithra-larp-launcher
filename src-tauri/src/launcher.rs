@@ -198,14 +198,96 @@ pub fn spawn(plan: &LaunchPlan) -> Result<Child, String> {
     for (key, value) in &plan.env {
         command.env(key, value);
     }
-    command
+    let child = command
         .spawn()
-        .map_err(|e| format!("启动 larp.exe 失败：{e}"))
+        .map_err(|e| format!("启动 larp.exe 失败：{e}"))?;
+    track_game(child.id());
+    Ok(child)
 }
 
-/// True when a larp.exe process exists, whether we started it or not.
+/// PID of the game host this launcher started, 0 when unknown.
+static GAME_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn track_game(pid: u32) {
+    GAME_PID.store(pid, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn clear_game() {
+    GAME_PID.store(0, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn tracked_game() -> Option<u32> {
+    let pid = GAME_PID.load(std::sync::atomic::Ordering::SeqCst);
+    (pid != 0).then_some(pid)
+}
+
+/// Every `larp.exe` process that is not one of the launcher's own short-lived
+/// helper calls. The game host is one of these, `larp.exe nv-profile` is not.
+fn game_processes() -> Vec<u32> {
+    let helpers = sys::helper_pids();
+    sys::process_pids("larp.exe")
+        .into_iter()
+        .filter(|pid| !helpers.contains(pid))
+        .collect()
+}
+
+/// True when the game is actually running.
+///
+/// Prefers the PID we spawned, so a helper call can never be mistaken for the
+/// game; falls back to the process list for a game started outside the launcher.
 pub fn is_game_running() -> bool {
-    !sys::process_pids("larp.exe").is_empty()
+    if let Some(pid) = tracked_game() {
+        if sys::process_alive(pid) {
+            return true;
+        }
+        // The tracked host is gone (closed, crashed, or killed elsewhere).
+        clear_game();
+    }
+    !game_processes().is_empty()
+}
+
+/// Ends the game: asks its windows to close, then force-kills what is left.
+///
+/// Returns a short summary for the log and the UI.
+pub fn stop_game() -> Result<String, String> {
+    let helpers = sys::helper_pids();
+    let mut targets: Vec<u32> = Vec::new();
+    if let Some(pid) = tracked_game() {
+        if sys::process_alive(pid) {
+            targets.push(pid);
+        }
+    }
+    for pid in sys::process_pids("larp.exe") {
+        if helpers.contains(&pid) || targets.contains(&pid) {
+            continue;
+        }
+        targets.push(pid);
+    }
+    if targets.is_empty() {
+        clear_game();
+        return Ok("none".into());
+    }
+    for pid in &targets {
+        sys::request_close(*pid);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    while std::time::Instant::now() < deadline
+        && targets.iter().any(|pid| sys::process_alive(*pid))
+    {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let mut forced = 0usize;
+    for pid in &targets {
+        if sys::process_alive(*pid) && sys::terminate_process(*pid) {
+            forced += 1;
+        }
+    }
+    clear_game();
+    Ok(if forced == 0 {
+        "closed".into()
+    } else {
+        format!("forced:{forced}")
+    })
 }
 
 /// Builds the record shown on the diagnostics page.

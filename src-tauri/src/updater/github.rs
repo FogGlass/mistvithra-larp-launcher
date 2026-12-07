@@ -83,29 +83,46 @@ fn asset_kind(name: &str, channel: &str) -> &'static str {
     "other"
 }
 
-/// Detects which channel a release ships for.
+/// Whether an asset is a Windows build for the given channel.
 ///
-/// The asset names are authoritative: a stable release carries both a
-/// `-windows-nvidia-` and a `-linux-proton-` zip, so keying off the release
-/// title or body would classify every release as Linux.
+/// `v1.2.0` renamed the stable Windows packages from `-windows-nvidia-` to plain
+/// `-windows-`, so the NVIDIA channel has to accept both spellings instead of
+/// looking for the literal word "nvidia".
+pub fn asset_matches_channel(name: &str, channel: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("linux") || lower.contains("proton") {
+        return false; // this launcher is Windows only
+    }
+    let amd = lower.contains("amd");
+    match channel {
+        "amd" => amd,
+        _ => !amd,
+    }
+}
+
+/// Detects which channel a release primarily ships for.
+///
+/// Asset names are authoritative: the release title and body mention every
+/// channel at once, so keying off them would misclassify everything.
 pub fn channel_of(name: &str, body: &str, assets: &[ReleaseAsset]) -> String {
     let names: Vec<String> = assets
         .iter()
         .map(|asset| asset.name.to_ascii_lowercase())
         .collect();
-    if names
+    let windows_amd = names.iter().any(|asset| asset.contains("windows") && asset.contains("amd"));
+    let windows_plain = names
         .iter()
-        .any(|asset| asset.contains("windows-nvidia") || asset.contains("windows-nv"))
-    {
+        .any(|asset| asset.contains("windows") && !asset.contains("amd"));
+    let linux = names
+        .iter()
+        .any(|asset| asset.contains("linux") || asset.contains("proton"));
+    if windows_plain {
         return "nvidia".into();
     }
-    if names.iter().any(|asset| asset.contains("windows-amd")) {
+    if windows_amd {
         return "amd".into();
     }
-    if names
-        .iter()
-        .any(|asset| asset.contains("linux") || asset.contains("proton"))
-    {
+    if linux {
         return "linux".into();
     }
     let title = name.to_ascii_lowercase();
@@ -117,6 +134,45 @@ pub fn channel_of(name: &str, body: &str, assets: &[ReleaseAsset]) -> String {
     }
     let _ = body;
     "nvidia".into()
+}
+
+/// True when a release carries a build for the channel.
+///
+/// One release can serve several channels at once (`v1.2.1` ships Windows,
+/// Windows-AMD and Linux zips), so this asks about assets rather than the label.
+pub fn release_serves(release: &ReleaseInfo, channel: &str) -> bool {
+    if release
+        .assets
+        .iter()
+        .any(|asset| asset_matches_channel(&asset.name, channel))
+    {
+        return true;
+    }
+    release.assets.is_empty() && release.channel == channel
+}
+
+/// Newest releases for a channel, for the calibration sheet.
+pub fn summaries_for_channel(
+    releases: &[ReleaseInfo],
+    channel: &str,
+    limit: usize,
+) -> Vec<super::ReleaseSummary> {
+    let mut matching: Vec<&ReleaseInfo> = releases
+        .iter()
+        .filter(|release| release_serves(release, channel))
+        .collect();
+    matching.sort_by_key(|release| std::cmp::Reverse(version_key(&release.version)));
+    matching
+        .into_iter()
+        .take(limit)
+        .map(|release| super::ReleaseSummary {
+            version: release.version.clone(),
+            tag: release.tag.clone(),
+            title: release.title.clone(),
+            prerelease: release.prerelease,
+            published_at: release.published_at.clone(),
+        })
+        .collect()
 }
 
 /// Extracts `Name -> SHA-256` pairs from a release body.
@@ -435,7 +491,7 @@ pub async fn list_releases(
 pub fn pick_for_channel(releases: &[ReleaseInfo], channel: &str) -> Option<(ReleaseInfo, bool)> {
     let matching: Vec<&ReleaseInfo> = releases
         .iter()
-        .filter(|release| release.channel == channel)
+        .filter(|release| release_serves(release, channel))
         .collect();
     if matching.is_empty() {
         return None;

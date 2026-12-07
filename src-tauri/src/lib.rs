@@ -20,6 +20,7 @@ mod setup;
 mod state;
 mod sys;
 mod updater;
+mod version;
 
 use config::Config;
 use state::AppState;
@@ -75,6 +76,7 @@ pub fn run() {
             commands::update_apply,
             commands::update_rollback,
             commands::update_skip,
+            commands::calibrate_version,
             commands::update_cancel,
             commands::update_prefs,
             commands::set_appearance,

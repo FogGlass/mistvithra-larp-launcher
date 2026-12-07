@@ -148,7 +148,12 @@ pub struct Config {
     pub channel: Channel,
     /// True once the user picked a channel by hand, which stops auto-detection.
     pub channel_pinned: bool,
+    /// Last known release version. Refreshed from `bin\larp.exe` on every start;
+    /// only a cache of the detection result, never the source of truth.
     pub installed_version: String,
+    /// SHA-256 of `bin\larp.exe` -> the release version that hash was known to be.
+    /// Used when nothing on disk states a version (no VERSIONINFO, no BUILD.txt).
+    pub exe_records: BTreeMap<String, String>,
     /// `auto`, `series-x` or `series-s`.
     pub console_preset: String,
     /// `auto`, `default` (unlimited), or a MB figure such as `3000`.
@@ -181,6 +186,7 @@ impl Default for Config {
             channel: Channel::Nvidia,
             channel_pinned: false,
             installed_version: DEFAULT_VERSION.into(),
+            exe_records: BTreeMap::new(),
             console_preset: "auto".into(),
             stream_budget: "auto".into(),
             pipeline_wait_ms: 8,

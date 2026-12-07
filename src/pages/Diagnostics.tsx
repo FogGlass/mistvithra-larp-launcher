@@ -4,6 +4,7 @@ import { useT } from "../i18n";
 import { api } from "../lib/api";
 import { formatBytes, formatTimestamp, formatTime } from "../lib/format";
 import { codeTable, diagnose } from "../lib/diagnostics";
+import { statusView } from "../lib/update-status";
 import {
   Badge,
   Button,
@@ -33,8 +34,11 @@ export function Diagnostics() {
   const [notesOpen, setNotesOpen] = useState(false);
   const [zipPath, setZipPath] = useState("");
   const [customInterval, setCustomInterval] = useState(String(data.config.update.customIntervalMinutes));
+  const [calibrateOpen, setCalibrateOpen] = useState(false);
 
   const update = data.update;
+  // The status text is derived from the version comparison, never stored.
+  const view = statusView(update);
   const config = data.config;
   const prefs = config.update;
   const run0 = data.lastRun;
@@ -179,41 +183,41 @@ export function Diagnostics() {
 
       <Card
         title={t("update.blockTitle")}
-        subtitle={update.message}
-        actions={
-          <Badge
-            tone={
-              update.status === "uptodate"
-                ? "ok"
-                : update.status === "failed" || update.status === "blocked"
-                  ? "error"
-                  : update.status === "available" || update.status === "ready"
-                    ? "warn"
-                    : "neutral"
-            }
-          >
-            {t(`update.status${statusSuffix(update.status)}`)}
-          </Badge>
-        }
+        subtitle={update.message || undefined}
+        actions={<Badge tone={view.tone}>{t(view.key)}</Badge>}
       >
         <div className="stat-grid">
-          <Stat label={t("update.current")} value={config.installedVersion || "—"} />
+          <Stat
+            label={t("update.installed")}
+            value={update.installedVersion || "—"}
+            hint={`${t("update.source")}：${t(SOURCE_KEYS[update.installedSource] ?? "update.sourceUnknown")}`}
+            title={update.installedHash ? `${t("update.hash")}: ${update.installedHash}` : undefined}
+            tone={update.relation === "unknown" ? "warn" : undefined}
+          />
           <Stat
             label={t("update.latest")}
-            value={
-              update.availableVersion
-                ? `v${update.availableVersion}`
-                : update.release
-                  ? `v${update.release.version}`
-                  : "—"
-            }
-            tone={update.availableVersion ? "warn" : undefined}
+            value={update.latestVersion ? `v${update.latestVersion}` : "—"}
           />
           <Stat label={t("update.lastCheck")} value={formatTimestamp(update.lastCheck)} />
           <Stat label={t("update.nextCheck")} value={formatTime(update.nextCheck)} />
         </div>
 
-        {update.status === "downloading" ? (
+        {update.versionUncertain ? (
+          <Note tone="warn">
+            {t("update.relUnknownModified")}
+            {update.modifiedExternally ? ` — ${t("update.modifiedNote")}` : ""}
+          </Note>
+        ) : null}
+
+        {update.relation === "newer" && update.skipped ? (
+          <Note tone="info">{t("update.skippedHint", { version: `v${update.latestVersion}` })}</Note>
+        ) : null}
+
+        {update.relation === "newer" && update.release?.cacheLabel === "FULL" ? (
+          <Note tone="warn">{t("update.cacheFullWarning")}</Note>
+        ) : null}
+
+        {update.activity === "downloading" ? (
           <div className="download-block">
             <div className="download-line">
               <span className="mono">{update.assetName || "—"}</span>
@@ -228,9 +232,7 @@ export function Diagnostics() {
         {update.pending ? (
           <Note tone="info">
             {update.applyAfter > 0
-              ? t("update.pendingApplyAt", {
-                  time: formatTime(update.applyAfter),
-                })
+              ? t("update.pendingApplyAt", { time: formatTime(update.applyAfter) })
               : t("update.pendingManual")}
           </Note>
         ) : null}
@@ -263,20 +265,17 @@ export function Diagnostics() {
         {update.rateRemaining >= 0 ? (
           <div className="muted small">{t("update.rateLimit", { value: update.rateRemaining })}</div>
         ) : null}
-        {update.release && update.release.shaMap && Object.keys(update.release.shaMap).length === 0 ? (
-          <Note tone="warn">{t("update.missingSha")}</Note>
-        ) : null}
         {data.gameRunning ? <Note tone="warn">{t("update.disabledDuringGame")}</Note> : null}
 
         <div className="button-row">
           <Button
             icon="refresh"
-            disabled={busy === "check" || data.gameRunning}
+            disabled={update.activity === "checking" || data.gameRunning}
             onClick={() => run("check", () => api.updateCheck())}
           >
-            {busy === "check" ? t("update.statusChecking") : t("update.checkNow")}
+            {update.activity === "checking" ? t("update.statusChecking") : t("update.checkNow")}
           </Button>
-          {(update.status === "available" || update.status === "failed") && !update.pending ? (
+          {update.relation === "newer" && !update.pending ? (
             <Button icon="download" onClick={() => run("download", () => api.updateDownload())}>
               {t("update.download")}
             </Button>
@@ -301,11 +300,11 @@ export function Diagnostics() {
               {t("update.viewNotes")}
             </Button>
           ) : null}
-          {update.availableVersion ? (
+          {update.relation === "newer" && !update.skipped && update.latestVersion ? (
             <Button
               variant="ghost"
               onClick={async () => {
-                const next = (await run("skip", () => api.updateSkip(update.availableVersion))) as
+                const next = (await run("skip", () => api.updateSkip(update.latestVersion))) as
                   | typeof data
                   | undefined;
                 if (next) setData(next);
@@ -314,6 +313,9 @@ export function Diagnostics() {
               {t("update.skip")}
             </Button>
           ) : null}
+          <Button icon="sliders" onClick={() => setCalibrateOpen(true)}>
+            {t("update.calibrate")}
+          </Button>
           <Button
             icon="undo"
             variant="ghost"
@@ -536,24 +538,68 @@ export function Diagnostics() {
           </div>
         ) : null}
       </Modal>
+
+      <Modal
+        open={calibrateOpen}
+        title={t("update.calibrateTitle")}
+        onClose={() => setCalibrateOpen(false)}
+        width={640}
+        footer={
+          <Button variant="ghost" onClick={() => setCalibrateOpen(false)}>
+            {t("common.close")}
+          </Button>
+        }
+      >
+        <div className="stack-tight">
+          <Note tone="info">{t("update.calibrateHint")}</Note>
+          <div className="muted small">
+            {t("update.hash")}：<span className="mono">{update.installedHash || "—"}</span>
+          </div>
+          {update.recent.length === 0 ? (
+            <Empty>{t("update.calibrateEmpty")}</Empty>
+          ) : (
+            <ul className="release-list">
+              {update.recent.map((item) => (
+                <li key={item.tag}>
+                  <div className="release-text">
+                    <div className="release-version">
+                      <span className="mono">v{item.version}</span>
+                      {item.prerelease ? <Badge tone="warn">{t("update.prerelease")}</Badge> : null}
+                    </div>
+                    <div className="muted small">{item.title || item.tag}</div>
+                  </div>
+                  <Button
+                    size="sm"
+                    disabled={busy === "calibrate"}
+                    onClick={async () => {
+                      const next = (await run("calibrate", () =>
+                        api.calibrateVersion(item.version),
+                      )) as typeof data | undefined;
+                      if (next) {
+                        setData(next);
+                        setCalibrateOpen(false);
+                        toast(t("update.calibrated", { version: `v${item.version}` }), "ok");
+                      }
+                    }}
+                  >
+                    {t("update.calibratePick")}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </Modal>
     </div>
   );
 }
 
-function statusSuffix(status: string): string {
-  const map: Record<string, string> = {
-    idle: "Idle",
-    checking: "Checking",
-    uptodate: "Uptodate",
-    available: "Available",
-    downloading: "Downloading",
-    ready: "Ready",
-    applying: "Applying",
-    updated: "Updated",
-    failed: "Failed",
-    skipped: "Skipped",
-    deferred: "Deferred",
-    blocked: "Blocked",
-  };
-  return map[status] ?? "Idle";
-}
+/** Where the installed version was read from, for the card hint. */
+const SOURCE_KEYS: Record<string, string> = {
+  "version-info": "update.sourceVersionInfo",
+  manifest: "update.sourceManifest",
+  record: "update.sourceRecord",
+  cli: "update.sourceCli",
+  config: "update.sourceConfig",
+  unknown: "update.sourceUnknown",
+};

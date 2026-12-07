@@ -48,6 +48,8 @@ export interface Config {
   channel: Channel;
   channelPinned: boolean;
   installedVersion: string;
+  /** SHA-256 of bin\larp.exe -> the release version it was known to be. */
+  exeRecords: Record<string, string>;
   consolePreset: string;
   streamBudget: string;
   pipelineWaitMs: number;
@@ -193,30 +195,53 @@ export interface BackupInfo {
   created: number;
 }
 
-export type UpdateStatus =
+/** Numeric comparison of the installed version against the newest release. */
+export type Relation = "newer" | "equal" | "older" | "unknown";
+
+/** What the updater is doing. Never expresses the version comparison. */
+export type UpdateActivity =
   | "idle"
   | "checking"
-  | "uptodate"
-  | "available"
   | "downloading"
   | "ready"
   | "applying"
   | "updated"
   | "failed"
-  | "skipped"
   | "deferred"
   | "blocked";
 
+export interface ReleaseSummary {
+  version: string;
+  tag: string;
+  title: string;
+  prerelease: boolean;
+  publishedAt: string;
+}
+
 export interface UpdateState {
-  status: UpdateStatus;
+  activity: UpdateActivity;
   message: string;
-  currentVersion: string;
-  availableVersion: string;
+  error: string;
+
+  /** Installed release version, empty when it could not be established. */
+  installedVersion: string;
+  /** version-info | manifest | record | cli | config | unknown */
+  installedSource: string;
+  installedHash: string;
+  /** bin\larp.exe was replaced outside the launcher. */
+  modifiedExternally: boolean;
+  /** The version label may no longer describe the current executable. */
+  versionUncertain: boolean;
+  relation: Relation;
+  latestVersion: string;
+  /** The user asked not to be prompted again; does not change the text. */
+  skipped: boolean;
+  recent: ReleaseSummary[];
+
   release: ReleaseInfo | null;
   progress: number;
   downloaded: number;
   total: number;
-  error: string;
   lastCheck: number;
   nextCheck: number;
   backoffUntil: number;
@@ -224,6 +249,7 @@ export interface UpdateState {
   rateRemaining: number;
   mirror: string;
   pending: boolean;
+  pendingVersion: string;
   applyAfter: number;
   downloadedPath: string;
   expectedSha: string;
@@ -232,7 +258,6 @@ export interface UpdateState {
   updatedTo: string;
   needsCacheClear: boolean;
   needsShaderRebuild: boolean;
-  skippedVersion: string;
   channel: string;
   prereleaseChannel: boolean;
   installPresent: boolean;

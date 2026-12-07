@@ -327,6 +327,9 @@ fn consume_pending_exit(config: &mut Config) -> bool {
 
 #[tauri::command]
 pub fn bootstrap(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap, String> {
+    // Re-read bin\larp.exe first: a manual replacement must be visible in the
+    // very payload this command returns.
+    updater::sync_identity(&app);
     {
         let mut config = state.config.lock().map_err(|_| "配置状态损坏".to_string())?;
         let hardware = state.hardware.lock().map(|g| g.clone()).unwrap_or_default();
@@ -381,6 +384,8 @@ pub fn save_config(
             || current.update.mirror != next.update.mirror;
         // Preserved by the backend only.
         next.installed_version = current.installed_version.clone();
+        // Hash records are written by the backend only.
+        next.exe_records = current.exe_records.clone();
         next.update.etag = current.update.etag.clone();
         next.update.last_check = current.update.last_check;
         next.update.rate_remaining = current.update.rate_remaining;
@@ -983,7 +988,13 @@ pub async fn launch_game(
     let install_dir = dir.clone();
     let game_id = config.game_id.clone();
     let data_dir = paths::data_dir(&config, &dir);
-    let version = config.installed_version.clone();
+    let version = state
+        .update
+        .lock()
+        .ok()
+        .map(|update| update.installed_version.clone())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| config.installed_version.clone());
     let thread_console = console.clone();
     let thread_log = plan.log.clone();
     std::thread::spawn(move || {
@@ -1043,8 +1054,8 @@ pub async fn launch_game(
     {
         let state_ref = app.state::<AppState>();
         if let Ok(mut update) = state_ref.update.lock() {
-            if update.status == updater::STATUS_DEFERRED {
-                update.status = updater::STATUS_IDLE.into();
+            if update.activity == updater::ACTIVITY_DEFERRED {
+                update.activity = updater::ACTIVITY_IDLE.into();
                 update.message.clear();
             }
         };
@@ -1233,6 +1244,17 @@ pub fn update_rollback(app: AppHandle, state: State<'_, AppState>) -> Result<Boo
 #[tauri::command]
 pub fn update_skip(app: AppHandle, state: State<'_, AppState>, version: String) -> Result<Bootstrap, String> {
     updater::skip_version(&app, &version)?;
+    Ok(bootstrap_payload(&app, &state))
+}
+
+/// Records the version the user picked for the executable that is on disk.
+#[tauri::command]
+pub fn calibrate_version(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    version: String,
+) -> Result<Bootstrap, String> {
+    updater::calibrate_version(&app, &version)?;
     Ok(bootstrap_payload(&app, &state))
 }
 

@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api, errorText } from "./lib/api";
 import { AppContext, useApp, type Tone } from "./lib/app-context";
 import { I18nContext, translate, useT, type Lang } from "./i18n";
+import { statusView } from "./lib/update-status";
 import type { Bootstrap, ComponentProgress, Config, GameStatus, UpdatePrefs, UpdateState } from "./types";
 import { Icon } from "./components/ui";
 import { Sidebar } from "./components/Sidebar";
@@ -280,39 +281,27 @@ export default function App() {
   );
 }
 
-const STATUS_KEY: Record<string, string> = {
-  idle: "Idle",
-  checking: "Checking",
-  uptodate: "Uptodate",
-  available: "Available",
-  downloading: "Downloading",
-  ready: "Ready",
-  applying: "Applying",
-  updated: "Updated",
-  failed: "Failed",
-  skipped: "Skipped",
-  deferred: "Deferred",
-  blocked: "Blocked",
-};
-
 function UpdateChip({ onOpen }: { onOpen: () => void }) {
   const { data } = useApp();
   const { t } = useT();
   const state = data.update;
+  // Same derivation as the diagnostics card: the comparison decides the label.
+  const view = statusView(state);
   const tone =
-    state.status === "available" || state.status === "ready" || state.status === "downloading"
-      ? "accent"
-      : state.status === "failed" || state.status === "blocked"
+    view.tone === "ok"
+      ? "plain"
+      : view.tone === "warn" || view.tone === "error"
         ? "warn"
-        : "plain";
-  const label = t(`update.status${STATUS_KEY[state.status] ?? "Idle"}`);
+        : view.tone === "info"
+          ? "accent"
+          : "plain";
+  const label = t(view.key);
+  const showVersion = state.relation === "newer" && state.latestVersion.length > 0;
   return (
     <button type="button" className={`chip chip-${tone}`} onClick={onOpen} title={state.message || label}>
       <span className={`chip-dot dot-${tone}`} aria-hidden="true" />
       <span>{label}</span>
-      {(state.status === "available" || state.status === "ready") && state.availableVersion ? (
-        <span className="chip-value">v{state.availableVersion}</span>
-      ) : null}
+      {showVersion ? <span className="chip-value">v{state.latestVersion}</span> : null}
     </button>
   );
 }

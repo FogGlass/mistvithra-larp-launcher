@@ -62,6 +62,7 @@ export const api = {
   updateSkip: (version: string) => invoke<Bootstrap>("update_skip", { version }),
   updateCancel: () => invoke<void>("update_cancel"),
   updatePrefs: (prefs: UpdatePrefs) => invoke<Bootstrap>("update_prefs", { prefs }),
+  calibrateVersion: (version: string) => invoke<Bootstrap>("calibrate_version", { version }),
   setAppearance: (appearance: string) => invoke<void>("set_appearance", { appearance }),
   setLanguage: (language: string) => invoke<void>("set_language", { language }),
   setChannel: (channel: string, pinned: boolean) =>

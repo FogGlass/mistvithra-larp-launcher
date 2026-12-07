@@ -1,6 +1,6 @@
 [package]
 name = "larp-launcher"
-version = "1.0.0"
+version = "1.0.1"
 description = "Mistvithra LARP Launcher - Windows-only launcher for the larp compatibility layer"
 authors = ["Mistvithra"]
 edition = "2021"

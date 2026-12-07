@@ -3,7 +3,7 @@
 Windows 10/11 (x64) 的 **LARPCITY** 兼容层图形化启动器。基于 Tauri 2 + Rust 后端 + React/TypeScript 前端，
 单个便携 exe，无需安装。
 
-> **不想自己编译？** 直接下载 **[Releases](https://github.com/FogGlass/mistvithra-larp-launcher/releases/latest)** 里的便携版 exe（含 `README.txt`、`WEBVIEW2.txt`）。
+> **不想自己编译？** 直接下载 **[Releases](https://github.com/FogGlass/mistvithra-larpcity-launcher/releases/latest)** 里的便携版 exe（含 `README.txt`、`WEBVIEW2.txt`）。
 
 > 本仓库**不包含、不下载、不解密任何游戏文件**。它只配置并启动用户自备的 LARPCITY 运行目录与游戏副本。
 > 与游戏开发商、发行商及 LARPCITY 上游项目均无隶属关系。

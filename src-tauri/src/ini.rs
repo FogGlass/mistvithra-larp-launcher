@@ -155,7 +155,7 @@ pub fn write_options(
 ) -> Result<(), String> {
     let text = format!(
         "; What series-x.cmd and series-s.cmd start the game with: read at each launch.\n\
-         ; Written by Mistvithra LARP Launcher - the launcher passes the same values on\n\
+         ; Written by Mistvithra LARPCITY Launcher - the launcher passes the same values on\n\
          ; the command line, so the two stay in step.\n\
          \n\
          ; Frames a second the game aims for: 30, 40, 60.\n\

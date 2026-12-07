@@ -29,6 +29,7 @@ export default function App() {
   const [toastState, setToastState] = useState<ToastState | null>(null);
   const [progress, setProgress] = useState<ComponentProgress | null>(null);
   const [stopOpen, setStopOpen] = useState(false);
+  const [stopTitle, setStopTitle] = useState("");
   const toastId = useRef(0);
 
   const lang: Lang = data?.config.language === "en-US" ? "en-US" : "zh-CN";
@@ -185,7 +186,15 @@ export default function App() {
   );
 
   const openAdvanced = useCallback(() => setAdvancedOpen(true), []);
-  const requestStopGame = useCallback(() => setStopOpen(true), []);
+  const requestStopGame = useCallback(() => {
+    setStopOpen(true);
+    setStopTitle("");
+    // The game window title carries the running build, e.g. `LarpCity v1.2.3`.
+    api
+      .gameStatus()
+      .then((status) => setStopTitle(status.windowTitle || ""))
+      .catch(() => undefined);
+  }, []);
 
   const apiValue = useMemo(() => {
     if (!data) return null;
@@ -307,7 +316,11 @@ export default function App() {
           ) : null}
           <Modal
             open={stopOpen}
-            title={t("overview.stopTitle")}
+            title={
+              stopTitle
+                ? t("overview.stopTitleWith", { title: stopTitle })
+                : t("overview.stopTitle")
+            }
             onClose={() => setStopOpen(false)}
             footer={
               <>

@@ -402,7 +402,7 @@ async fn download_to(
 ) -> Result<(), String> {
     let response = client
         .get(url)
-        .header("User-Agent", "Mistvithra-LARP-Launcher")
+        .header("User-Agent", "Mistvithra-LARPCITY-Launcher")
         .send()
         .await
         .map_err(|e| format!("下载失败：{e}"))?;

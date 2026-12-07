@@ -1,20 +1,20 @@
-# Mistvithra LARP Launcher
+# Mistvithra LARPCITY Launcher
 
-Windows 10/11 (x64) 的 **larp** 兼容层图形化启动器。基于 Tauri 2 + Rust 后端 + React/TypeScript 前端，
+Windows 10/11 (x64) 的 **LARPCITY** 兼容层图形化启动器。基于 Tauri 2 + Rust 后端 + React/TypeScript 前端，
 单个便携 exe，无需安装。
 
 > **不想自己编译？** 直接下载 **[Releases](https://github.com/FogGlass/mistvithra-larp-launcher/releases/latest)** 里的便携版 exe（含 `README.txt`、`WEBVIEW2.txt`）。
 
-> 本仓库**不包含、不下载、不解密任何游戏文件**。它只配置并启动用户自备的 larp 运行目录与游戏副本。
-> 与游戏开发商、发行商及 larp 上游项目均无隶属关系。
+> 本仓库**不包含、不下载、不解密任何游戏文件**。它只配置并启动用户自备的 LARPCITY 运行目录与游戏副本。
+> 与游戏开发商、发行商及 LARPCITY 上游项目均无隶属关系。
 
 ---
 
-## 先准备 larp 本体（必需）
+## 先准备 LARPCITY 本体（必需）
 
-本仓库只是启动器，**larp 运行目录与游戏文件都要你自己准备**，启动器不会替你下载。
+本仓库只是启动器，**LARPCITY 运行目录与游戏文件都要你自己准备**，启动器不会替你下载。
 
-1. 打开 **[gamingwithhomie/larp Releases](https://github.com/gamingwithhomie/larp/releases)**。
+1. 打开 **[larpcity/larp Releases](https://github.com/larpcity/larp/releases)**。
 2. 按显卡选通道：
    - **NVIDIA** → 最新稳定版（标题带 `[Stable]`），下载 `larp-vX.Y.Z-windows-nvidia-FULL.zip`
    - **AMD Radeon** → 最新的 `-amd` 预发布版，下载 `larp-vX.Y.Z-windows-amd-FULL.zip`
@@ -22,17 +22,17 @@ Windows 10/11 (x64) 的 **larp** 兼容层图形化启动器。基于 Tauri 2 + 
 4. 把它放到启动器的扫描目录下（默认 `D:\Grand Theft Auto VI\larp`），启动器会自动列出，也可手动指定。
 5. 游戏本体自备：一个含 `game_scarlett_master.exe` 与 `.rpf` 的完整目录。
 
-> **GitHub 打不开时**用镜像：<https://codeberg.org/gamingwithhomie/larp>
+> **GitHub 打不开时**用镜像：<https://codeberg.org/larpcity/larp>
 > **已经有本地 FULL 压缩包**时无需联网：在启动器「目录与组件 → 本地安装包」里直接解压安装。
 
 ### 官方文档
 
 | 文档 | 内容 |
 |---|---|
-| [setup-and-quickstart.md](https://github.com/gamingwithhomie/larp/blob/main/docs/setup-and-quickstart.md) | 目录结构、首次启动、显存预设、存档迁移 |
-| [environment-variables.md](https://github.com/gamingwithhomie/larp/blob/main/docs/environment-variables.md) | 全部 `larp.exe` 命令与 `LARP_*` 变量 |
-| [releases.md](https://github.com/gamingwithhomie/larp/blob/main/docs/releases.md) | 通道区别、FULL / UPDATE 包、SHA-256 校验 |
-| [troubleshooting-and-crashes.md](https://github.com/gamingwithhomie/larp/blob/main/docs/troubleshooting-and-crashes.md) | 退出码、崩溃偏移与修复 |
+| [setup-and-quickstart.md](https://github.com/larpcity/larp/blob/main/docs/setup-and-quickstart.md) | 目录结构、首次启动、显存预设、存档迁移 |
+| [environment-variables.md](https://github.com/larpcity/larp/blob/main/docs/environment-variables.md) | 全部 `larp.exe` 命令与 `LARP_*` 变量 |
+| [releases.md](https://github.com/larpcity/larp/blob/main/docs/releases.md) | 通道区别、FULL / UPDATE 包、SHA-256 校验 |
+| [troubleshooting-and-crashes.md](https://github.com/larpcity/larp/blob/main/docs/troubleshooting-and-crashes.md) | 退出码、崩溃偏移与修复 |
 
 ### 三步上手
 
@@ -64,9 +64,9 @@ Windows 10/11 (x64) 的 **larp** 兼容层图形化启动器。基于 Tauri 2 + 
 - 常见退出码速查表
 - 一键打包脱敏日志（`larp.exe zip-logs`）、打开日志 / 存档目录、日志尾部查看
 
-**自动更新**（针对 larp 本体）
+**自动更新**（针对 LARPCITY 本体）
 - 检查间隔 5/15/30/60 分钟、6 小时或自定义（最小 5 分钟），修改即时生效（tokio 定时器，设置变更即重置）
-- `GET /repos/gamingwithhomie/larp/releases`，按通道过滤取最新非预发布；ETag / If-None-Match；
+- `GET /repos/larpcity/larp/releases`，按通道过滤取最新非预发布；ETag / If-None-Match；
   依据 `X-RateLimit-Remaining`、`Retry-After` 退避到下一个整点；GitHub 不可用时回退 Codeberg 镜像
 - 资产选择：当前通道 UPDATE → 独立 `larp.exe` → 仅在无可用安装且无本地 FULL 包时下载 FULL
 - 断点续传 + 进度；解析发布说明中的 SHA-256 并比对，缺失或不符即中止
@@ -100,7 +100,7 @@ cargo tauri dev        # 前端 + 后端，开发窗口
 cargo tauri build      # Release 构建
 ```
 
-产物：`src-tauri/target/release/mistvithra-larp-launcher.exe`（单文件便携版，可直接复制分发）。
+产物：`src-tauri/target/release/mistvithra-larpcity-launcher.exe`（单文件便携版，可直接复制分发）。
 
 自定义图标后必须重建：`src-tauri/build.rs` 显式声明了 `icons/*` 的 `rerun-if-changed`，
 否则 `tauri-build` 会沿用旧的 Windows 资源（exe 文件图标不更新）。
@@ -111,16 +111,16 @@ cargo tauri build      # Release 构建
 
 | 内容 | 路径 |
 |---|---|
-| 配置 | `%APPDATA%\Mistvithra-LARP-Launcher\config.json` |
-| 更新状态 | `%APPDATA%\Mistvithra-LARP-Launcher\update-state.json` |
-| 启动器日志 | `<Larp 运行目录>\logs\launcher.log`（会被 `zip-logs` 一并打包） |
-| 镜像日志 | `%APPDATA%\Mistvithra-LARP-Launcher\launcher.log` |
+| 配置 | `%APPDATA%\Mistvithra-LARPCITY-Launcher\config.json` |
+| 更新状态 | `%APPDATA%\Mistvithra-LARPCITY-Launcher\update-state.json` |
+| 启动器日志 | `<LARPCITY 运行目录>\logs\launcher.log`（会被 `zip-logs` 一并打包） |
+| 镜像日志 | `%APPDATA%\Mistvithra-LARPCITY-Launcher\launcher.log` |
 
 ---
 
 ## 几个实现决策
 
-- **自定义目录用环境变量，不用目录联接。** larp 官方支持 `LARP_DATA_DIR` / `LARP_CACHE_DIR` /
+- **自定义目录用环境变量，不用目录联接。** LARPCITY 官方支持 `LARP_DATA_DIR` / `LARP_CACHE_DIR` /
   `LARP_GAME_DIR`（见其 `docs/environment-variables.md`），因此直接使用；仍校验目标为本地 NTFS，
   拒绝网络盘与可移动盘；迁移时校验文件数与总大小一致后才提供"删除旧目录"。
 - **不调用 `series-x.cmd`，而是复刻 `bin\launch.ps1` 的最终命令行。** 该脚本会清空继承的 `LARP_*`
@@ -143,13 +143,13 @@ cargo tauri build      # Release 构建
 
 功能思路、命令行参数与 `LARP_*` 环境变量语义参考自：
 
-- [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp) — GPL-3.0-or-later
+- [larpcity/larp](https://github.com/larpcity/larp) — GPL-3.0-or-later
 - [H-Bole/larp](https://github.com/H-Bole/larp) — GPL-3.0-or-later
 
 **本项目未复制上述项目的源代码**，仅参考其行为与文档，因此不作为 GPL 衍生作品发布。
 相关名称、文档与二进制归各自作者所有。
 
-第三方组件由用户按需从其官方渠道下载到自己的 larp 运行目录，**不随本仓库或构建产物分发**：
+第三方组件由用户按需从其官方渠道下载到自己的 LARPCITY 运行目录，**不随本仓库或构建产物分发**：
 
 | 组件 | 来源 | 许可 |
 |---|---|---|
@@ -162,5 +162,5 @@ cargo tauri build      # Release 构建
 本项目以 **MIT** 许可发布，全文见 [LICENSE](LICENSE)。
 可自由使用、修改、再分发（含商业用途），只需在副本中保留版权与许可声明。
 
-它只是一个方便地修改 larp 兼容层设置、并启动游戏的启动器：不包含 larp 本体，
+它只是一个方便地修改 LARPCITY 兼容层设置、并启动游戏的启动器：不包含 LARPCITY 本体，
 不包含也不处理任何游戏文件。

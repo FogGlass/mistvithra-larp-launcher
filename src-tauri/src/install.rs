@@ -1,4 +1,4 @@
-//! Locating and describing the larp runtime folder.
+//! Locating and describing the LARPCITY runtime folder.
 
 use crate::config::Config;
 use crate::paths;

@@ -19,10 +19,10 @@ import type { MigrateOutcome, SpaceInfo } from "../types";
 
 type DirKind = "data" | "cache";
 
-/** Where a user gets the larp runtime this launcher drives. */
-const LARP_RELEASES = "https://github.com/gamingwithhomie/larp/releases";
-const LARP_CODEBERG = "https://codeberg.org/gamingwithhomie/larp/releases";
-const LARP_DOCS = "https://github.com/gamingwithhomie/larp/tree/main/docs";
+/** Where a user gets the LARPCITY runtime this launcher drives. */
+const LARPCITY_RELEASES = "https://github.com/larpcity/larp/releases";
+const LARPCITY_CODEBERG = "https://codeberg.org/larpcity/larp/releases";
+const LARPCITY_DOCS = "https://github.com/larpcity/larp/tree/main/docs";
 
 export function Directories() {
   const { data, busy, run, setData, refresh, toast } = useApp();
@@ -150,7 +150,7 @@ export function Directories() {
             <Button
               size="sm"
               icon="download"
-              onClick={() => api.openUrl(LARP_RELEASES)}
+              onClick={() => api.openUrl(LARPCITY_RELEASES)}
               title={t("dirs.installGetHint")}
             >
               {t("dirs.installGet")}
@@ -169,13 +169,13 @@ export function Directories() {
             <div>{t("dirs.installNone")}</div>
             <div className="muted small">{t("dirs.installGetHint")}</div>
             <div className="button-row empty-actions">
-              <Button size="sm" variant="primary" icon="external" onClick={() => api.openUrl(LARP_RELEASES)}>
+              <Button size="sm" variant="primary" icon="external" onClick={() => api.openUrl(LARPCITY_RELEASES)}>
                 {t("dirs.installGetGithub")}
               </Button>
-              <Button size="sm" onClick={() => api.openUrl(LARP_CODEBERG)}>
+              <Button size="sm" onClick={() => api.openUrl(LARPCITY_CODEBERG)}>
                 {t("dirs.installGetCodeberg")}
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => api.openUrl(LARP_DOCS)}>
+              <Button size="sm" variant="ghost" onClick={() => api.openUrl(LARPCITY_DOCS)}>
                 {t("dirs.installGetDocs")}
               </Button>
             </div>

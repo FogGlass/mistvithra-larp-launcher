@@ -21,7 +21,7 @@ import {
 
 const INTERVALS = [0, 5, 15, 30, 60, 360];
 
-/** larp's logs are coloured with ANSI escapes; the viewer shows plain text. */
+/** LARPCITY's logs are coloured with ANSI escapes; the viewer shows plain text. */
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 const plain = (text: string) => text.replace(ANSI, "");
 

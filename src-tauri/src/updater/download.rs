@@ -32,7 +32,7 @@ pub async fn fetch(
 
     let mut request = client
         .get(url)
-        .header("User-Agent", "Mistvithra-LARP-Launcher");
+        .header("User-Agent", "Mistvithra-LARPCITY-Launcher");
     if existing > 0 {
         request = request.header("Range", format!("bytes={existing}-"));
     }

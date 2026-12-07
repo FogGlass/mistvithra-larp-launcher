@@ -64,7 +64,7 @@ pub fn query(install: &Path) -> NvStatus {
 fn run_elevated(install: &Path, extra: &str) -> Result<String, String> {
     let exe = larp_exe(install);
     if !exe.is_file() {
-        return Err("找不到 bin\\larp.exe，请先选择有效的 Larp 运行目录。".into());
+        return Err("找不到 bin\\larp.exe，请先选择有效的 LARPCITY 运行目录。".into());
     }
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

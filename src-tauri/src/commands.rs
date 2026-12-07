@@ -99,6 +99,8 @@ pub struct GameStatus {
     pub pid: Option<u32>,
     pub started_at: i64,
     pub last_run: Option<RunRecord>,
+    /// Title of the game window, e.g. `LarpCity v1.2.3`, when it is visible.
+    pub window_title: String,
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -497,7 +499,7 @@ pub fn refresh_hardware(
 #[tauri::command]
 pub fn nv_set(app: AppHandle, state: State<'_, AppState>, mb: u32) -> Result<Bootstrap, String> {
     let config = state.snapshot();
-    let dir = install_of(&config).ok_or("请先选择 Larp 运行目录。")?;
+    let dir = install_of(&config).ok_or("请先选择 LARPCITY 运行目录。")?;
     nv::set_mb(&dir, mb)?;
     {
         let mut config = state.config.lock().map_err(|_| "配置状态损坏".to_string())?;
@@ -511,7 +513,7 @@ pub fn nv_set(app: AppHandle, state: State<'_, AppState>, mb: u32) -> Result<Boo
 #[tauri::command]
 pub fn nv_remove(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap, String> {
     let config = state.snapshot();
-    let dir = install_of(&config).ok_or("请先选择 Larp 运行目录。")?;
+    let dir = install_of(&config).ok_or("请先选择 LARPCITY 运行目录。")?;
     nv::remove(&dir)?;
     {
         let mut config = state.config.lock().map_err(|_| "配置状态损坏".to_string())?;
@@ -525,7 +527,7 @@ pub fn nv_remove(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap
 #[tauri::command]
 pub fn cache_stats(state: State<'_, AppState>) -> Result<CacheStats, String> {
     let config = state.snapshot();
-    let dir = install_of(&config).ok_or("请先选择 Larp 运行目录。")?;
+    let dir = install_of(&config).ok_or("请先选择 LARPCITY 运行目录。")?;
     Ok(crate::cache::stats(&paths::cache_dir(&config, &dir)))
 }
 
@@ -539,7 +541,7 @@ pub fn cache_clear(
         return Err("游戏正在运行，无法清理缓存。".into());
     }
     let config = state.snapshot();
-    let dir = install_of(&config).ok_or("请先选择 Larp 运行目录。")?;
+    let dir = install_of(&config).ok_or("请先选择 LARPCITY 运行目录。")?;
     let cache = paths::cache_dir(&config, &dir);
     if full {
         crate::cache::clear_all(&cache)?;
@@ -574,7 +576,7 @@ pub async fn component_install(
 ) -> Result<Bootstrap, String> {
     let spec = components::spec(&kind).ok_or("未知的组件。")?;
     let config = state.snapshot();
-    let dir = install_of(&config).ok_or("请先选择 Larp 运行目录。")?;
+    let dir = install_of(&config).ok_or("请先选择 LARPCITY 运行目录。")?;
     let target = components::target_dir(&config, &dir, spec);
     let scratch = paths::scratch_dir().join("components");
     let handle = app.clone();
@@ -614,7 +616,7 @@ pub fn component_from_dir(
 ) -> Result<Bootstrap, String> {
     let spec = components::spec(&kind).ok_or("未知的组件。")?;
     let config = state.snapshot();
-    let dir = install_of(&config).ok_or("请先选择 Larp 运行目录。")?;
+    let dir = install_of(&config).ok_or("请先选择 LARPCITY 运行目录。")?;
     let target = components::target_dir(&config, &dir, spec);
     let files = components::install_from_dir(spec, &target, Path::new(source.trim()))?;
     logs::log_line(Some(&dir), &format!("component {}: copied {files:?}", spec.kind));
@@ -745,7 +747,7 @@ fn move_directory(
         return Err("游戏正在运行，无法更换目录。请先退出游戏。".into());
     }
     let config = state.snapshot();
-    let dir = install_of(&config).ok_or("请先选择 Larp 运行目录。")?;
+    let dir = install_of(&config).ok_or("请先选择 LARPCITY 运行目录。")?;
     let current = if kind == "data" {
         paths::data_dir(&config, &dir)
     } else {
@@ -893,7 +895,7 @@ pub fn delete_old_dir(
         _ => return Err("只能删除刚刚迁移走的旧目录。".into()),
     }
     let config = state.snapshot();
-    let dir = install_of(&config).ok_or("请先选择 Larp 运行目录。")?;
+    let dir = install_of(&config).ok_or("请先选择 LARPCITY 运行目录。")?;
     let data = paths::data_dir(&config, &dir);
     let cache = paths::cache_dir(&config, &dir);
     if requested == data || requested == cache {
@@ -917,7 +919,7 @@ pub async fn launch_game(
         return Err("游戏已经在运行。".into());
     }
     let config = state.snapshot();
-    let dir = install_of(&config).ok_or("请先选择有效且完整的 Larp 运行目录。")?;
+    let dir = install_of(&config).ok_or("请先选择有效且完整的 LARPCITY 运行目录。")?;
     let missing = paths::missing_files(&dir);
     if !missing.is_empty() {
         return Err(format!("运行目录缺少：{}", missing.join("、")));
@@ -980,6 +982,7 @@ pub async fn launch_game(
             pid: Some(pid),
             started_at,
             last_run: config.last_run.clone(),
+            window_title: launcher::game_window_title().unwrap_or_default(),
         },
     );
 
@@ -1029,6 +1032,7 @@ pub async fn launch_game(
                 pid: None,
                 started_at,
                 last_run: Some(record),
+                window_title: String::new(),
             },
         );
         // An update that was waiting for the game to end can now be applied.
@@ -1110,6 +1114,7 @@ pub fn game_status(state: State<'_, AppState>) -> Result<GameStatus, String> {
         pid: runtime.pid.or_else(launcher::tracked_game),
         started_at: runtime.started_at,
         last_run: runtime.last_exit.clone().or(config.last_run),
+        window_title: launcher::game_window_title().unwrap_or_default(),
     })
 }
 
@@ -1134,6 +1139,7 @@ pub fn stop_game(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap
             pid: launcher::tracked_game(),
             started_at: 0,
             last_run: config.last_run.clone(),
+            window_title: launcher::game_window_title().unwrap_or_default(),
         },
     );
     Ok(bootstrap_payload(&app, &state))
@@ -1142,7 +1148,7 @@ pub fn stop_game(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap
 #[tauri::command]
 pub fn zip_logs(app: AppHandle, state: State<'_, AppState>) -> Result<ZipResult, String> {
     let config = state.snapshot();
-    let dir = install_of(&config).ok_or("请先选择 Larp 运行目录。")?;
+    let dir = install_of(&config).ok_or("请先选择 LARPCITY 运行目录。")?;
     let result = logs::zip_logs(&dir)?;
     let _ = app;
     emit_bootstrap(&app);
@@ -1166,7 +1172,7 @@ pub fn log_tail(state: State<'_, AppState>, kind: String) -> Result<String, Stri
 #[tauri::command]
 pub fn probe_larp_config(state: State<'_, AppState>) -> Result<String, String> {
     let config = state.snapshot();
-    let dir = install_of(&config).ok_or("请先选择 Larp 运行目录。")?;
+    let dir = install_of(&config).ok_or("请先选择 LARPCITY 运行目录。")?;
     let hardware = state.hardware.lock().map(|g| g.clone()).unwrap_or_default();
     let vram = hardware.primary.as_ref().map(|gpu| gpu.vram_mb).unwrap_or(0);
     let plan = launcher::build_plan(&config, &dir, vram)?;
@@ -1179,7 +1185,7 @@ pub fn probe_larp_config(state: State<'_, AppState>) -> Result<String, String> {
 #[tauri::command]
 pub fn read_ini(state: State<'_, AppState>, kind: String) -> Result<IniDoc, String> {
     let config = state.snapshot();
-    let dir = install_of(&config).ok_or("请先选择 Larp 运行目录。")?;
+    let dir = install_of(&config).ok_or("请先选择 LARPCITY 运行目录。")?;
     let data = paths::data_dir(&config, &dir);
     let path = match kind.as_str() {
         "settings" => data.join(&config.game_id).join("settings.ini"),
@@ -1200,7 +1206,7 @@ pub fn write_ini(
         return Err("游戏正在运行，无法修改配置文件。".into());
     }
     let config = state.snapshot();
-    let dir = install_of(&config).ok_or("请先选择 Larp 运行目录。")?;
+    let dir = install_of(&config).ok_or("请先选择 LARPCITY 运行目录。")?;
     let data = paths::data_dir(&config, &dir);
     let path = match kind.as_str() {
         "settings" => data.join(&config.game_id).join("settings.ini"),

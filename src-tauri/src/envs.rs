@@ -1,6 +1,6 @@
 //! Catalog of the documented `LARP_*` environment variables, used by the
 //! launcher's advanced settings editor. Values mirror
-//! docs/environment-variables.md of gamingwithhomie/larp (GPL-3.0-or-later).
+//! docs/environment-variables.md of larpcity/larp (GPL-3.0-or-later).
 use serde::Serialize;
 
 #[derive(Serialize, Clone, Copy)]
@@ -266,8 +266,8 @@ pub const ENV_SPECS: &[EnvSpec] = &[
     EnvSpec {
         name: "LARP_FG_BACKEND", group: "upscaling", kind: "enum", default: "ngx",
         values: &["ngx", "streamline"], min: None, max: None,
-        help_zh: "DLSS 补帧后端：ngx 为 larp 自带实现，streamline 为可选的 NVIDIA 方案。",
-        help_en: "DLSS frame generation backend: larp's own ngx path, or opt-in NVIDIA Streamline.",
+        help_zh: "DLSS 补帧后端：ngx 为 LARPCITY 自带实现，streamline 为可选的 NVIDIA 方案。",
+        help_en: "DLSS frame generation backend: LARPCITY's own ngx path, or opt-in NVIDIA Streamline.",
     },
     EnvSpec {
         name: "LARP_MFG_UNLOCKER", group: "upscaling", kind: "bool", default: "0",

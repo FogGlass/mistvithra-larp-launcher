@@ -1,6 +1,6 @@
 //! The launcher's own configuration file.
 //!
-//! Everything the user can change is persisted here. The installed larp version
+//! Everything the user can change is persisted here. The installed LARPCITY version
 //! is recorded in this file rather than probed from `larp.exe`, so that the
 //! baseline stays stable even when the binary is swapped by hand.
 
@@ -135,7 +135,7 @@ pub struct Config {
     pub language: String,
     pub game_dir: String,
     pub game_id: String,
-    /// Selected larp runtime folder (contains `bin\larp.exe`).
+    /// Selected LARPCITY runtime folder (contains `bin\larp.exe`).
     pub install_dir: String,
     /// Folder scanned for install candidates; empty means `<game_dir>\larp`.
     pub scan_root: String,

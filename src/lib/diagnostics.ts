@@ -18,7 +18,7 @@ interface CodeEntry {
 
 /**
  * Exit-code knowledge base, taken from docs/troubleshooting-and-crashes.md of
- * gamingwithhomie/larp. Numbers are the ones the document lists verbatim.
+ * larpcity/larp. Numbers are the ones the document lists verbatim.
  */
 const CODES: CodeEntry[] = [
   {
@@ -43,7 +43,7 @@ const CODES: CodeEntry[] = [
     zh: {
       title: "进程异常结束（没有正常退出码）",
       meaning:
-        "进程被强制结束（任务管理器、启动器退出时被杀），或在启动阶段就失败了，larp 没有返回正常退出码。",
+        "进程被强制结束（任务管理器、启动器退出时被杀），或在启动阶段就失败了，LARPCITY 没有返回正常退出码。",
       steps: [
         "查看 play.log 末尾的错误信息，确认是启动失败还是中途被结束。",
         "如果刚启动就结束：确认 bin\\shader-replace 存在，且游戏目录里能读到 game_scarlett_master.exe。",
@@ -53,7 +53,7 @@ const CODES: CodeEntry[] = [
     en: {
       title: "Process ended without a normal exit code",
       meaning:
-        "The process was killed (Task Manager, launcher shutdown) or failed during startup, so larp never returned a normal exit code.",
+        "The process was killed (Task Manager, launcher shutdown) or failed during startup, so LARPCITY never returned a normal exit code.",
       steps: [
         "Read the end of play.log to tell a startup failure from a killed run.",
         "If it ended immediately: check that bin\\shader-replace exists and the game folder has game_scarlett_master.exe.",
@@ -122,7 +122,7 @@ const CODES: CodeEntry[] = [
     zh: {
       title: "主动中止：WaterTarget 没有宿主副本",
       meaning:
-        "larp 无法为 WaterTarget 分配宿主侧的 D3D12 纹理/回读副本。多数情况是游戏被核显接管，或显存不足。",
+        "LARPCITY 无法为 WaterTarget 分配宿主侧的 D3D12 纹理/回读副本。多数情况是游戏被核显接管，或显存不足。",
       steps: [
         "Windows 设置 → 系统 → 显示 → 图形：把 Larp\\bin\\larp.exe 设为“高性能”。",
         "6–8 GB 显卡改用 series-s，并把 options.ini 的 stream_budget 调到 2500 或 2000。",
@@ -133,7 +133,7 @@ const CODES: CodeEntry[] = [
     en: {
       title: "Intentional abort: WaterTarget has no host copy",
       meaning:
-        "larp could not allocate the host D3D12 texture/readback copy for WaterTarget — usually the iGPU took over, or VRAM ran out.",
+        "LARPCITY could not allocate the host D3D12 texture/readback copy for WaterTarget — usually the iGPU took over, or VRAM ran out.",
       steps: [
         "Windows Settings → System → Display → Graphics: set Larp\\bin\\larp.exe to “High performance”.",
         "On 6–8 GB cards use series-s and set options.ini's stream_budget to 2500 or 2000.",
@@ -314,8 +314,8 @@ export function diagnose(run: RunRecord | null, lang: Lang): Diagnosis {
       severity: "error",
       title: zh ? `未知退出码 ${run.exitCode}` : `Unknown exit code ${run.exitCode}`,
       meaning: zh
-        ? "该退出码不在 larp 文档的常见列表里，请打包日志后反馈。"
-        : "This code is not in larp's documented list; bundle the logs and report it.",
+        ? "该退出码不在 LARPCITY 文档的常见列表里，请打包日志后反馈。"
+        : "This code is not in LARPCITY's documented list; bundle the logs and report it.",
       steps: [],
     };
   }

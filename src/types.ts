@@ -324,6 +324,8 @@ export interface GameStatus {
   pid: number | null;
   startedAt: number;
   lastRun: RunRecord | null;
+  /** Title of the game window, e.g. `LarpCity v1.2.3`, when visible. */
+  windowTitle: string;
 }
 
 export interface SpaceInfo {

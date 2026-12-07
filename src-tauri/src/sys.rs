@@ -50,6 +50,8 @@ extern "system" {
     fn EnumWindows(callback: extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
     fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
     fn PostMessageW(hwnd: isize, message: u32, wparam: usize, lparam: isize) -> i32;
+    fn GetWindowTextW(hwnd: isize, text: *mut u16, max: i32) -> i32;
+    fn IsWindowVisible(hwnd: isize) -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -315,7 +317,7 @@ pub fn volume_kind(path: &Path) -> Option<(String, String)> {
 
 /// Refuses a data/cache target the launcher must not write to.
 ///
-/// larp's own data and cache have to live on a local NTFS volume: junctions and
+/// LARPCITY's own data and cache have to live on a local NTFS volume: junctions and
 /// symbolic links only work there, and the game writes through them.
 pub fn check_local_ntfs(path: &Path) -> Result<(), String> {
     let text = path.to_string_lossy().to_string();
@@ -750,9 +752,85 @@ pub fn terminate_process(pid: u32) -> bool {
     }
 }
 
+struct TitleQuery {
+    pid: u32,
+    title: Option<String>,
+}
+
+extern "system" fn title_cb(hwnd: isize, lparam: isize) -> i32 {
+    unsafe {
+        let query = &mut *(lparam as *mut TitleQuery);
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut owner);
+        if owner != query.pid {
+            return 1;
+        }
+        let mut buffer = [0u16; 512];
+        let len = GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32);
+        if len > 0 {
+            query.title = Some(String::from_utf16_lossy(&buffer[..len as usize]));
+            return 0; // stop enumerating
+        }
+        1
+    }
+}
+
+/// Title of the first visible top-level window owned by `pid`.
+pub fn window_title(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let mut query = TitleQuery { pid, title: None };
+    unsafe {
+        EnumWindows(title_cb, &mut query as *mut TitleQuery as isize);
+    }
+    query.title
+}
+
+struct WindowQuery<'a> {
+    matcher: &'a dyn Fn(&str) -> bool,
+    found: Option<(u32, String)>,
+}
+
+extern "system" fn find_cb(hwnd: isize, lparam: isize) -> i32 {
+    unsafe {
+        let query = &mut *(lparam as *mut WindowQuery<'_>);
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut owner);
+        let mut buffer = [0u16; 512];
+        let len = GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32);
+        if len > 0 {
+            let title = String::from_utf16_lossy(&buffer[..len as usize]);
+            if (query.matcher)(&title) {
+                query.found = Some((owner, title));
+                return 0;
+            }
+        }
+        1
+    }
+}
+
+/// First visible top-level window whose title satisfies `matcher`.
+pub fn find_window(matcher: &dyn Fn(&str) -> bool) -> Option<(u32, String)> {
+    let mut query = WindowQuery {
+        matcher,
+        found: None,
+    };
+    unsafe {
+        EnumWindows(find_cb, &mut query as *mut WindowQuery<'_> as isize);
+    }
+    query.found
+}
+
 /// Reads a text file as lossy UTF-8.
 ///
-/// larp's logs are written by a native process and can end mid-character after a
+/// LARPCITY's logs are written by a native process and can end mid-character after a
 /// crash, so a strict `read_to_string` would fail on exactly the files a user
 /// needs to see.
 pub fn read_text(path: &Path) -> String {

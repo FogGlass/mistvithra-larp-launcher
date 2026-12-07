@@ -1,17 +1,17 @@
 [package]
-name = "larp-launcher"
-version = "1.0.2"
-description = "Mistvithra LARP Launcher - Windows-only launcher for the larp compatibility layer"
+name = "larpcity-launcher"
+version = "1.1.0"
+description = "Mistvithra LARPCITY Launcher - Windows-only launcher for the LARPCITY compatibility layer"
 authors = ["Mistvithra"]
 edition = "2021"
 rust-version = "1.77"
 
 [lib]
-name = "larp_launcher_lib"
+name = "larpcity_launcher_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "mistvithra-larp-launcher"
+name = "mistvithra-larpcity-launcher"
 path = "src/main.rs"
 
 [features]

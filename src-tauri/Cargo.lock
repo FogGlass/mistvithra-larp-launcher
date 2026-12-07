@@ -2077,8 +2077,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "larp-launcher"
-version = "1.0.2"
+name = "larpcity-launcher"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "futures-util",

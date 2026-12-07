@@ -34,8 +34,10 @@ export function Sidebar({
           <img src={brandIcon} alt="" width={30} height={30} />
         </div>
         <div className="brand-text">
-          <div className="brand-name">{t("app.name")}</div>
-          <div className="brand-sub">v{data.appVersion}</div>
+          <div className="brand-name">{t("app.brand")}</div>
+          <div className="brand-sub">
+            {t("app.vendor")} · v{data.appVersion}
+          </div>
         </div>
       </div>
 

@@ -41,7 +41,7 @@ pub fn resolve_budget(config: &Config, vram_mb: u64) -> String {
     }
 }
 
-/// larp's UI language tag for the launcher's language setting.
+/// LARPCITY's UI language tag for the launcher's language setting.
 pub fn larp_language(app_language: &str) -> &'static str {
     match app_language {
         "en-US" | "en" => "en",
@@ -72,7 +72,7 @@ pub fn build_plan(
 ) -> Result<LaunchPlan, String> {
     let exe = install.join("bin").join("larp.exe");
     if !exe.is_file() {
-        return Err("找不到 bin\\larp.exe，请重新选择 Larp 运行目录。".into());
+        return Err("找不到 bin\\larp.exe，请重新选择 LARPCITY 运行目录。".into());
     }
     let game_dir = PathBuf::from(config.game_dir.trim());
     let title = install_text(&game_dir.join("game_scarlett_master.exe"));
@@ -231,6 +231,60 @@ fn game_processes() -> Vec<u32> {
         .collect()
 }
 
+/// The window title upstream uses is `LarpCity vX.Y.Z`.
+///
+/// Matching ignores case, and older builds titled the window `Larp vX.Y.Z`, so
+/// both spellings are accepted. Anything else (including this launcher's own
+/// window, `Mistvithra-LARPCITY-Launcher`) must not match.
+pub fn looks_like_game_title(title: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+    if lower.starts_with("larpcity") {
+        return true;
+    }
+    lower.starts_with("larp v")
+}
+
+/// The `vX.Y.Z` part of a game window title, if it carries one.
+pub fn title_version(title: &str) -> Option<String> {
+    for token in title.split_whitespace() {
+        // Drop punctuation such as the parentheses in `LarpCity (v1.2.3)`.
+        let candidate = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.');
+        let lower = candidate.to_ascii_lowercase();
+        let Some(rest) = lower.strip_prefix('v') else {
+            continue;
+        };
+        if rest.starts_with(|c: char| c.is_ascii_digit())
+            && rest.chars().all(|c| c.is_ascii_digit() || c == '.')
+        {
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
+/// Title of the game window, when one is visible.
+pub fn game_window_title() -> Option<String> {
+    if let Some(pid) = tracked_game() {
+        if let Some(title) = sys::window_title(pid) {
+            return Some(title);
+        }
+    }
+    if let Some(pid) = game_processes().first().copied() {
+        if let Some(title) = sys::window_title(pid) {
+            return Some(title);
+        }
+    }
+    sys::find_window(&|title| looks_like_game_title(title)).map(|(_, title)| title)
+}
+
+/// Last-resort detection: a window titled `LarpCity ...` whose process is not
+/// named `larp.exe` (e.g. started through a wrapper). A title carrying a version
+/// wins over a bare one, so an unrelated window is less likely to be picked.
+fn window_host() -> Option<(u32, String)> {
+    sys::find_window(&|title| looks_like_game_title(title) && title_version(title).is_some())
+        .or_else(|| sys::find_window(&|title| looks_like_game_title(title)))
+}
+
 /// True when the game is actually running.
 ///
 /// Prefers the PID we spawned, so a helper call can never be mistaken for the
@@ -243,7 +297,7 @@ pub fn is_game_running() -> bool {
         // The tracked host is gone (closed, crashed, or killed elsewhere).
         clear_game();
     }
-    !game_processes().is_empty()
+    !game_processes().is_empty() || window_host().is_some()
 }
 
 /// Ends the game: asks its windows to close, then force-kills what is left.
@@ -262,6 +316,12 @@ pub fn stop_game() -> Result<String, String> {
             continue;
         }
         targets.push(pid);
+    }
+    if let Some((pid, title)) = window_host() {
+        if !targets.contains(&pid) {
+            targets.push(pid);
+            let _ = title;
+        }
     }
     if targets.is_empty() {
         clear_game();
@@ -346,4 +406,41 @@ pub fn spawn_exit_watcher(pid: u32, marker: &Path, started_at: i64) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+
+    #[test]
+    fn matches_the_new_window_title_in_any_case() {
+        assert!(looks_like_game_title("LarpCity v1.2.3"));
+        assert!(looks_like_game_title("larpcity v1.2.3"));
+        assert!(looks_like_game_title("LARPCITY V1.2.3"));
+        assert!(looks_like_game_title("  LarpCity v1.2.3  "));
+        assert!(looks_like_game_title("LarpCity"));
+    }
+
+    #[test]
+    fn still_matches_the_old_title() {
+        assert!(looks_like_game_title("Larp v1.2.2"));
+        assert!(looks_like_game_title("larp V1.1.12"));
+    }
+
+    #[test]
+    fn never_matches_this_launcher_or_other_windows() {
+        assert!(!looks_like_game_title("Mistvithra-LARPCITY-Launcher"));
+        assert!(!looks_like_game_title("Larp (shader heap)"));
+        assert!(!looks_like_game_title("Notepad"));
+        assert!(!looks_like_game_title(""));
+        assert!(!looks_like_game_title("larp.exe"));
+    }
+
+    #[test]
+    fn reads_the_version_out_of_the_title() {
+        assert_eq!(title_version("LarpCity v1.2.3").as_deref(), Some("v1.2.3"));
+        assert_eq!(title_version("larpcity v1.10.0").as_deref(), Some("v1.10.0"));
+        assert_eq!(title_version("LarpCity"), None);
+        assert_eq!(title_version("LarpCity (v1.2.3)").as_deref(), Some("v1.2.3"));
+    }
 }

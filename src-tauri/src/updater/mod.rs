@@ -866,7 +866,7 @@ pub async fn apply_now(app: AppHandle, manual: bool) -> Result<apply::ApplyOutco
         return Err("已设置为仅在启动游戏时应用。".into());
     }
     let Some(install) = crate::install::resolve(&config) else {
-        return Err("没有可用的 Larp 运行目录，无法应用更新。".into());
+        return Err("没有可用的 LARPCITY 运行目录，无法应用更新。".into());
     };
 
     {
@@ -985,7 +985,7 @@ fn config_channel_is_amd(state: &tauri::State<'_, AppState>) -> bool {
 pub fn rollback_now(app: &AppHandle) -> Result<String, String> {
     let state = state_of(app);
     let config = state.snapshot();
-    let install = crate::install::resolve(&config).ok_or("没有可用的 Larp 运行目录。")?;
+    let install = crate::install::resolve(&config).ok_or("没有可用的 LARPCITY 运行目录。")?;
     let version = apply::rollback(&install)?;
     let hash = crate::version::exe_hash(&install);
     let normalized = crate::version::SemVer::parse(&version)
@@ -1053,7 +1053,7 @@ pub fn skip_version(app: &AppHandle, version: &str) -> Result<(), String> {
 pub fn calibrate_version(app: &AppHandle, version: &str) -> Result<(), String> {
     let state = state_of(app);
     let config = state.snapshot();
-    let install = crate::install::resolve(&config).ok_or("没有可用的 Larp 运行目录。")?;
+    let install = crate::install::resolve(&config).ok_or("没有可用的 LARPCITY 运行目录。")?;
     let Some(parsed) = crate::version::SemVer::parse(version) else {
         return Err(format!("不是有效的版本号：{version}"));
     };
@@ -1231,7 +1231,7 @@ mod network_tests {
     #[ignore = "hits the network"]
     async fn live_list_selects_the_renamed_windows_asset() {
         let client = reqwest::Client::builder()
-            .user_agent("Mistvithra-LARP-Launcher-test")
+            .user_agent("Mistvithra-LARPCITY-Launcher-test")
             .build()
             .expect("client");
         let listing = github::list_releases(&client, "", "github")

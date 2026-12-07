@@ -1,8 +1,8 @@
-//! Mistvithra LARP Launcher — a Windows-only Tauri desktop launcher for the
-//! larp compatibility layer (https://github.com/gamingwithhomie/larp).
+//! Mistvithra LARPCITY Launcher — a Windows-only Tauri desktop launcher for the
+//! LARPCITY compatibility layer (https://github.com/larpcity/larp).
 //!
 //! The launcher never ships, downloads or decrypts game files: it configures and
-//! starts a larp runtime the user already has.
+//! starts a LARPCITY runtime the user already has.
 
 mod cache;
 mod commands;
@@ -27,9 +27,11 @@ use state::AppState;
 use tauri::Manager;
 
 pub fn run() {
+    // Keep settings when upgrading from the folder name used before the rename.
+    paths::migrate_legacy_app_dir();
     let config = Config::load(&paths::config_path());
     let http = reqwest::Client::builder()
-        .user_agent("Mistvithra-LARP-Launcher")
+        .user_agent("Mistvithra-LARPCITY-Launcher")
         .connect_timeout(std::time::Duration::from_secs(20))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());

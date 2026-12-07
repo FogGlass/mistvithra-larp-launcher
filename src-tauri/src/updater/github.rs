@@ -1,6 +1,6 @@
 //! Release discovery against GitHub, with the Codeberg mirror as a fallback.
 //!
-//! `releases/latest` is deliberately not used: larp publishes its channels as
+//! `releases/latest` is deliberately not used: LARPCITY publishes its channels as
 //! release *titles* (`... [Stable]`, `... [Pre-release Test]`, `-amd`), so the
 //! full list is fetched and filtered here.
 
@@ -8,9 +8,9 @@ use super::{ReleaseAsset, ReleaseInfo};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
-pub const GITHUB_API: &str = "https://api.github.com/repos/gamingwithhomie/larp/releases";
-pub const CODEBERG_API: &str = "https://codeberg.org/api/v1/repos/gamingwithhomie/larp/releases";
-pub const GITHUB_REPO: &str = "https://github.com/gamingwithhomie/larp";
+pub const GITHUB_API: &str = "https://api.github.com/repos/larpcity/larp/releases";
+pub const CODEBERG_API: &str = "https://codeberg.org/api/v1/repos/larpcity/larp/releases";
+pub const GITHUB_REPO: &str = "https://github.com/larpcity/larp";
 
 #[derive(Deserialize, Default)]
 struct RawRelease {
@@ -365,7 +365,7 @@ async fn request(
     let url = format!("{base}?per_page=30");
     let mut builder = client
         .get(&url)
-        .header("User-Agent", "Mistvithra-LARP-Launcher")
+        .header("User-Agent", "Mistvithra-LARPCITY-Launcher")
         .header("Accept", "application/vnd.github+json");
     if !etag.is_empty() {
         builder = builder.header("If-None-Match", etag);

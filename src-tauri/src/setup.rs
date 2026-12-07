@@ -1,4 +1,4 @@
-//! Extracting a complete larp runtime from a local package, for a first install
+//! Extracting a complete LARPCITY runtime from a local package, for a first install
 //! or to repair a broken folder — always offline, never overwriting user files.
 
 use std::io::Read;

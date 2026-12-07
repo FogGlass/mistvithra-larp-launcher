@@ -1,4 +1,4 @@
-//! Version identity of the installed larp runtime.
+//! Version identity of the installed LARPCITY runtime.
 //!
 //! The launcher never invents a version: it reads one from the strongest source
 //! available and derives the update relation from a numeric comparison. The
@@ -7,9 +7,9 @@
 //!
 //! Sources, strongest first:
 //!
-//! 1. `VERSIONINFO` of `bin\larp.exe` — authoritative, but current larp builds
+//! 1. `VERSIONINFO` of `bin\larp.exe` — authoritative, but current LARPCITY builds
 //!    ship without a version resource, so this is usually empty.
-//! 2. `BUILD.txt` in the install root, e.g. `LARP v1.2.2 (FULL — Windows NVIDIA (main))`.
+//! 2. `BUILD.txt` in the install root, e.g. `LARPCITY v1.2.2 (FULL — Windows NVIDIA (main))`.
 //!    Every release package carries it, and an UPDATE package rewrites it too.
 //! 3. A SHA-256 record the launcher wrote after applying or calibrating a version.
 //! 4. `larp.exe --version` — current builds print the *crate* version (`larp 0.1.0`),
@@ -150,7 +150,7 @@ fn cli_version(install: &Path) -> Option<String> {
         return None;
     }
     let text = format!("{stdout}{stderr}");
-    // Accept `larp 1.2.2` / `larp v1.2.2` / a bare version.
+    // Accept `LarpCity v1.2.2` / `larp 1.2.2` / a bare version.
     for token in text.split_whitespace() {
         let candidate = token.trim();
         if let Some(parsed) = SemVer::parse(candidate) {

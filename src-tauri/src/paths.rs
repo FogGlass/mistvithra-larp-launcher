@@ -5,12 +5,39 @@ use crate::config::{Config, DEFAULT_SCAN_SUBDIR};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-/// `%APPDATA%\Mistvithra-LARP-Launcher`
+/// `%APPDATA%\Mistvithra-LARPCITY-Launcher`
+pub const APP_DIR_NAME: &str = "Mistvithra-LARPCITY-Launcher";
+/// The folder this launcher used before it was renamed to LARPCITY.
+const LEGACY_APP_DIR_NAME: &str = "Mistvithra-LARP-Launcher";
+
 pub fn app_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join("Mistvithra-LARP-Launcher")
+    base.join(APP_DIR_NAME)
+}
+
+/// Copies settings out of the pre-rename folder once, so an upgrade keeps them.
+pub fn migrate_legacy_app_dir() {
+    let target = app_dir();
+    if target.join("config.json").is_file() {
+        return;
+    }
+    let Some(base) = target.parent() else {
+        return;
+    };
+    let legacy = base.join(LEGACY_APP_DIR_NAME);
+    if !legacy.is_dir() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(&target);
+    for name in ["config.json", "update-state.json", "launcher.log"] {
+        let from = legacy.join(name);
+        let to = target.join(name);
+        if from.is_file() && !to.exists() {
+            let _ = std::fs::copy(&from, &to);
+        }
+    }
 }
 
 pub fn config_path() -> PathBuf {
@@ -25,7 +52,7 @@ pub fn scratch_dir() -> PathBuf {
     app_dir().join("downloads")
 }
 
-/// The launcher's own log file. It is kept inside the larp install's `logs\`
+/// The launcher's own log file. It is kept inside the LARPCITY install's `logs\`
 /// folder so `larp.exe zip-logs` packs it together with the game logs.
 pub fn launcher_log(install: &Path) -> PathBuf {
     install.join("logs").join("launcher.log")
@@ -43,14 +70,19 @@ pub fn scan_root(config: &Config) -> PathBuf {
     PathBuf::from(config.game_dir.trim()).join(DEFAULT_SCAN_SUBDIR)
 }
 
-/// Folders that must never be offered as an install.
-const EXCLUDED: [&str; 2] = ["Mistvithra-LARP-Launcher", "larp-launcher"];
+/// Folders that must never be offered as an install: this launcher's own
+/// folders (current and pre-rename name) and its source checkout.
+const EXCLUDED: [&str; 3] = [
+    "Mistvithra-LARPCITY-Launcher",
+    "Mistvithra-LARP-Launcher",
+    "larp-launcher",
+];
 
 pub fn is_excluded(name: &str) -> bool {
     EXCLUDED.iter().any(|e| e.eq_ignore_ascii_case(name))
 }
 
-/// Files a folder must contain to count as a complete larp runtime.
+/// Files a folder must contain to count as a complete LARPCITY runtime.
 pub const REQUIRED: [&str; 4] = ["configure.cmd", "series-s.cmd", "series-x.cmd", "bin\\larp.exe"];
 
 /// Returns the required entries missing from `dir`.

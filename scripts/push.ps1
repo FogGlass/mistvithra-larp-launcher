@@ -65,7 +65,9 @@ if ($status) {
 }
 
 # --- what does origin actually have? ---------------------------------------
-$remote = $null
+# NOTE: PowerShell variable names are case-insensitive, so $remote would clobber
+# the [string]$Remote parameter. Keep every API value under a distinct name.
+$branchInfo = $null
 try {
   $branchInfo = Invoke-RestMethod -Uri "$api/branches/$Branch" -Headers $gh.Headers -TimeoutSec 45
 } catch {

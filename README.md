@@ -133,6 +133,18 @@ cargo tauri build      # Release 构建
 自定义图标后必须重建：`src-tauri/build.rs` 显式声明了 `icons/*` 的 `rerun-if-changed`，
 否则 `tauri-build` 会沿用旧的 Windows 资源（exe 文件图标不更新）。
 
+### 推送
+
+```powershell
+pwsh -File scripts/push.ps1
+```
+
+本机到 `github.com` 的直连会间歇性被重置（`api.github.com` 反而正常）。这个脚本依次尝试
+**直连 → 本地代理（默认 `http://127.0.0.1:7890`，可用 `GIT_PROXY` 覆盖）→ Git Data API**，
+并且在走 API 时会用**完全相同的提交对象**（同一 tree、父提交、作者/提交者与时间戳、提交信息），
+所以拿到的 SHA 与本地 `HEAD` 一致——历史不会因为网络问题分叉。
+如果远端和本地只是"同一个 tree、不同提交号"，脚本会直接把分支指回本地提交，把分叉修掉。
+
 ---
 
 ## 运行时数据位置

@@ -560,6 +560,31 @@ pub fn cache_clear(
     Ok(bootstrap_payload(&app, &state))
 }
 
+/// Size of the NVIDIA driver's DX shader cache on the system drive.
+#[tauri::command]
+pub fn nvidia_cache_info() -> Result<crate::cache::CacheStats, String> {
+    Ok(crate::cache::nvidia_dx_stats())
+}
+
+/// Empties the NVIDIA driver's DX shader cache; it rebuilds itself while playing.
+#[tauri::command]
+pub fn nvidia_cache_clear(state: State<'_, AppState>) -> Result<crate::cache::CacheStats, String> {
+    if launcher::is_game_running() {
+        return Err("游戏正在运行，无法清理缓存。".into());
+    }
+    let before = crate::cache::nvidia_dx_stats();
+    let removed = crate::cache::clear_nvidia_dx_cache()?;
+    let config = state.snapshot();
+    logs::log_line(
+        install_of(&config).as_deref(),
+        &format!(
+            "nvidia dx cache cleared: {removed} entries, {} files / {} bytes",
+            before.total_files, before.total_bytes
+        ),
+    );
+    Ok(crate::cache::nvidia_dx_stats())
+}
+
 #[tauri::command]
 pub fn components_status(
     state: State<'_, AppState>,

@@ -203,6 +203,16 @@ export const enUS: Dict = {
     nvSet1024: "Set 1024 MiB",
     nvSet2048: "Set 2048 MiB",
     nvReset: "Restore default",
+    nvDxTitle: "NVIDIA DX shader cache (C:)",
+    nvDxHint:
+      "The driver's own DX shader cache (%LOCALAPPDATA%\\NVIDIA\\DXCache). Long sessions grow it to several GB; after clearing, the first visit to a scene recompiles, which is expected.",
+    nvDxSize: "{size} ({files} files)",
+    nvDxNone: "Cache folder not found",
+    nvDxClear: "Clear DX cache",
+    nvDxDone: "Cleared {size} of DX shader cache",
+    nvDxConfirmTitle: "Clear the NVIDIA DX shader cache?",
+    nvDxConfirmBody:
+      "This deletes {size} from {path}. The first session afterwards recompiles shaders and may stutter for a few minutes; it cannot run while the game is open.",
     nvHint:
       "The driver's 512 MiB shader heap causes 0x887A0005 (exit code -2005270523) around the loading screen. Use 2048 for 12 GB and above, 1024 for 8–10 GB.",
     nvAdmin: "This shows a UAC prompt and changes the driver profile through larp.exe nv-profile.",

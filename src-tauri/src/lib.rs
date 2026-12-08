@@ -54,6 +54,8 @@ pub fn run() {
             commands::nv_remove,
             commands::cache_stats,
             commands::cache_clear,
+            commands::nvidia_cache_info,
+            commands::nvidia_cache_clear,
             commands::components_status,
             commands::component_install,
             commands::component_from_dir,

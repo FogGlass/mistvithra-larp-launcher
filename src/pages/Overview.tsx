@@ -1,13 +1,16 @@
+import { useEffect, useState } from "react";
 import { useApp } from "../lib/app-context";
 import { useT } from "../i18n";
 import { api } from "../lib/api";
 import { pickFolder } from "../lib/dialog";
-import { basename, formatRam, formatVram } from "../lib/format";
+import { basename, formatBytes, formatRam, formatVram } from "../lib/format";
 import { diagnose } from "../lib/diagnostics";
+import type { CacheStats } from "../types";
 import {
   Badge,
   Button,
   Card,
+  Modal,
   Note,
   Row,
   Segmented,
@@ -35,6 +38,39 @@ export function Overview() {
     Boolean(install?.valid) && Boolean(install?.gameExePresent) && !data.gameRunning && busy !== "launch";
 
   const lastRun = data.lastRun;
+
+  // The driver's own DX cache grows outside this launcher, so it is read on
+  // mount instead of being shipped with every bootstrap payload.
+  const [nvDx, setNvDx] = useState<CacheStats | null>(null);
+  const [nvDxBusy, setNvDxBusy] = useState(false);
+  const [nvDxConfirm, setNvDxConfirm] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    api
+      .nvidiaCacheInfo()
+      .then((stats) => {
+        if (alive) setNvDx(stats);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  async function clearNvDx() {
+    setNvDxConfirm(false);
+    setNvDxBusy(true);
+    try {
+      const before = nvDx?.totalBytes ?? 0;
+      const stats = await api.nvidiaCacheClear();
+      setNvDx(stats);
+      toast(t("overview.nvDxDone", { size: formatBytes(before) }), "ok");
+    } catch (cause) {
+      toast(String(cause), "warn");
+    } finally {
+      setNvDxBusy(false);
+    }
+  }
   const diagnosis = lastRun && lastRun.exitCode !== 0 ? diagnose(lastRun, lang) : null;
 
   async function launch() {
@@ -241,6 +277,29 @@ export function Overview() {
               {t("overview.nvReset")}
             </Button>
           </div>
+
+          <Row label={t("overview.nvDxTitle")} description={t("overview.nvDxHint")}>
+            <div className="button-row">
+              <span className="muted small">
+                {nvDx
+                  ? nvDx.exists
+                    ? t("overview.nvDxSize", {
+                        size: formatBytes(nvDx.totalBytes),
+                        files: nvDx.totalFiles,
+                      })
+                    : t("overview.nvDxNone")
+                  : "…"}
+              </span>
+              <Button
+                size="sm"
+                variant="danger"
+                disabled={!nvDx?.exists || data.gameRunning || nvDxBusy}
+                onClick={() => setNvDxConfirm(true)}
+              >
+                {t("overview.nvDxClear")}
+              </Button>
+            </div>
+          </Row>
         </Card>
       ) : null}
 
@@ -275,23 +334,24 @@ export function Overview() {
         </Row>
 
         <Row label={t("overview.budgetTitle")} description={t("overview.budgetHint")}>
-          <Segmented
-            ariaLabel={t("overview.budgetTitle")}
+          {/* 13 steps do not fit as chips without crushing the label, so the
+              budget is a select; the recommended value stays visible inside it. */}
+          <select
+            className="select"
+            aria-label={t("overview.budgetTitle")}
             value={config.streamBudget}
-            onChange={(value) => updateConfig({ streamBudget: value })}
-            options={[
-              {
-                value: "auto",
-                label: t("overview.budgetAuto"),
-                hint: `${t("common.recommended")}：${data.recommendations.budget}`,
-                recommended: true,
-              },
-              { value: "default", label: t("overview.budgetUnlimited") },
-              { value: "3000", label: "3000 MB" },
-              { value: "2500", label: "2500 MB" },
-              { value: "1500", label: "1500 MB" },
-            ]}
-          />
+            onChange={(event) => updateConfig({ streamBudget: event.target.value })}
+          >
+            <option value="auto">
+              {t("overview.budgetAuto")}（{data.recommendations.budget}）
+            </option>
+            <option value="default">{t("overview.budgetUnlimited")}</option>
+            {[1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000].map((mb) => (
+              <option key={mb} value={String(mb)}>
+                {mb} MB
+              </option>
+            ))}
+          </select>
         </Row>
 
         <Row label={t("overview.waitTitle")} description={t("overview.waitHint")}>
@@ -303,6 +363,8 @@ export function Overview() {
               { value: 0, label: t("overview.waitOff") },
               { value: 4, label: "4 ms" },
               { value: 8, label: "8 ms", recommended: true },
+              { value: 16, label: "16 ms" },
+              { value: 32, label: "32 ms" },
             ]}
           />
         </Row>
@@ -367,6 +429,29 @@ export function Overview() {
           )}
         </div>
       </div>
+
+      <Modal
+        open={nvDxConfirm}
+        title={t("overview.nvDxConfirmTitle")}
+        onClose={() => setNvDxConfirm(false)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setNvDxConfirm(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button variant="danger" onClick={clearNvDx}>
+              {t("overview.nvDxClear")}
+            </Button>
+          </>
+        }
+      >
+        <p className="prose">
+          {t("overview.nvDxConfirmBody", {
+            size: formatBytes(nvDx?.totalBytes ?? 0),
+            path: nvDx?.path ?? "",
+          })}
+        </p>
+      </Modal>
     </div>
   );
 }

@@ -69,3 +69,34 @@ pub fn clear_all(path: &Path) -> Result<u64, String> {
     std::fs::create_dir_all(path).map_err(|e| format!("重建缓存目录失败：{e}"))?;
     Ok(removed)
 }
+
+/// Where the NVIDIA driver keeps its per-application DX shader cache.
+///
+/// This is the driver's own cache on the system drive, not the game's cache
+/// next to the install: a long session fills it even when LARPCITY's own cache
+/// is untouched, and clearing it costs a recompile instead of a re-download.
+pub fn nvidia_dx_cache_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| {
+        std::path::PathBuf::from(base)
+            .join("NVIDIA")
+            .join("DXCache")
+    })
+}
+
+pub fn nvidia_dx_stats() -> CacheStats {
+    match nvidia_dx_cache_dir() {
+        Some(path) => stats(&path),
+        None => CacheStats::default(),
+    }
+}
+
+/// Empties the driver cache, keeping the folder itself so the driver can reuse it.
+pub fn clear_nvidia_dx_cache() -> Result<u64, String> {
+    let Some(path) = nvidia_dx_cache_dir() else {
+        return Ok(0);
+    };
+    if !path.is_dir() {
+        return Ok(0);
+    }
+    sys::clear_directory(&path)
+}

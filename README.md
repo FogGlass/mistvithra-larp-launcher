@@ -73,7 +73,10 @@ Windows 10/11 (x64) 的 **LARPCITY** 兼容层图形化启动器。基于 Tauri 
 - 硬件自检：显卡型号与显存、驱动、内存、CPU、系统；多显卡时提示把 `larp.exe` 设为高性能
 - 状态徽章：替代着色器（含文件数）、D3D12 Agility SDK 版本、NVIDIA 着色器堆当前值、DLSS 版本
 - NVIDIA 着色器堆：一键设为 1024 / 2048 MiB 或恢复默认（UAC 提权调用 `larp.exe nv-profile`）
-- 主机预设（自动推荐 / Series X / Series S）、流式显存预算、`LARP_PIPELINE_WAIT_MS`、`LARP_SKIP_INTRO`
+- NVIDIA DX 着色器缓存：显示 `%LOCALAPPDATA%\NVIDIA\DXCache` 占用，可一键清理（驱动自己的缓存，
+  与游戏侧的 `Larp\cache` 无关；清理后首次进场景会重新编译）
+- 主机预设（自动推荐 / Series X / Series S）、流式显存预算（1000–6000 MB，步进 500）、
+  `LARP_PIPELINE_WAIT_MS`（关闭 / 4 / 8 / 16 / 32 ms）、`LARP_SKIP_INTRO`
 - 启动游戏（复用官方 `series-*.cmd` 的最终命令行与环境变量），可选启动后自动关闭启动器
 
 **目录与组件**

@@ -1,6 +1,6 @@
 [package]
 name = "larpcity-launcher"
-version = "1.0.6"
+version = "1.0.7"
 description = "Mistvithra LARPCITY Launcher - Windows-only launcher for the LARPCITY compatibility layer"
 authors = ["Mistvithra"]
 edition = "2021"

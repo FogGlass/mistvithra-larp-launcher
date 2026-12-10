@@ -22,7 +22,7 @@ import {
 const INTERVALS = [0, 5, 15, 30, 60, 360];
 
 /** Lines whose asset regex can be edited. Order matters: specific first. */
-const PATTERN_LINES = ["arc", "amd", "nv"] as const;
+const PATTERN_LINES = ["arc", "amd", "nv", "linux"] as const;
 
 const lineLabel = (line: string) =>
   line === "nv" ? "NVIDIA" : line === "amd" ? "AMD" : line === "arc" ? "ARC" : line;
@@ -273,6 +273,7 @@ export function Diagnostics() {
 
         {update.isPrerelease ? <Badge tone="warn">{t("update.betaBadge")}</Badge> : null}
         {update.needsFull ? <Note tone="warn">{t("update.lineChange")}</Note> : null}
+        {update.updateOnlyRisk ? <Note tone="warn">{t("update.updateOnlyRisk")}</Note> : null}
         {update.lineUnknown ? <Note tone="info">{t("update.lineUnknown")}</Note> : null}
 
         {update.assetIssue === "many" ? (

@@ -99,6 +99,7 @@ export const zhCN = {
     fromSource: "来自 {source}",
     assetCandidates: "该发布有多个候选安装包，请选择要下载的一个：",
     assetNone: "该发布没有适用于本线路的安装包。",
+    updateOnlyRisk: "该版本只提供 UPDATE 包，且与已安装的基础版本不同，应用后可能不兼容，请自行确认。",
     lineChange: "目标线路与已安装线路不同：将下载 FULL 包，不能用 UPDATE 叠加。",
     mirrorHas: "{sources} 均有",
     shaMissingHint: "该文件的发布说明里没有 SHA-256，无法校验。确认要继续的话，下载后会显示实际 SHA-256 供你核对。",

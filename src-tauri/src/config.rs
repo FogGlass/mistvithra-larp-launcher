@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 pub const DEFAULT_GAME_DIR: &str = r"D:\Grand Theft Auto VI";
 pub const DEFAULT_GAME_ID: &str = "7952987A";
 pub const DEFAULT_VERSION: &str = "v1.1.12";
@@ -57,10 +57,18 @@ impl Default for UpdateSource {
 }
 
 impl UpdateSource {
-    /// Default list: the project's GitHub, plus the GTAHub Forgejo mirror.
+    /// Default mirrors, in the order they should be preferred.
     pub fn defaults() -> Vec<UpdateSource> {
         vec![
-            UpdateSource::default(),
+            UpdateSource {
+                id: "larpcity".into(),
+                name: "LarpCity".into(),
+                kind: "forgejo".into(),
+                base: "https://git.larpcity.xyz".into(),
+                owner: "larpcity".into(),
+                repo: "larp".into(),
+                enabled: true,
+            },
             UpdateSource {
                 id: "gtahub".into(),
                 name: "GTAHub".into(),
@@ -68,6 +76,15 @@ impl UpdateSource {
                 base: "https://git.gtahub.st".into(),
                 owner: "gamingwithhomie69".into(),
                 repo: "larpcity".into(),
+                enabled: true,
+            },
+            UpdateSource {
+                id: "github".into(),
+                name: "GitHub".into(),
+                kind: "github".into(),
+                base: "https://api.github.com".into(),
+                owner: "gamingwithhomie".into(),
+                repo: "larp".into(),
                 enabled: true,
             },
         ]
@@ -156,17 +173,23 @@ pub fn default_line_keywords() -> BTreeMap<String, Vec<String>> {
 /// not need a negative lookahead - Rust's regex engine has none.
 pub fn default_asset_patterns() -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
+    // Anchored at the end of the file name: a line owns an archive only when its
+    // own marker is the last segment, so line detection never needs the tag.
     map.insert(
         LINE_ARC.into(),
-        r"(?i)^larp-v.*((arc|intel).*windows|windows.*(arc|intel)).*\.zip$".to_string(),
+        r"(?i)-windows-arc-(FULL|UPDATE)\.zip$".to_string(),
     );
     map.insert(
         LINE_AMD.into(),
-        r"(?i)^larp-v.*(amd.*windows|windows.*amd).*\.zip$".to_string(),
+        r"(?i)-windows-amd-(FULL|UPDATE)\.zip$".to_string(),
     );
     map.insert(
         LINE_NV.into(),
-        r"(?i)^larp-v.*windows.*(full|update).*\.zip$".to_string(),
+        r"(?i)-windows-(?:nvidia-)?(FULL|UPDATE)\.zip$".to_string(),
+    );
+    map.insert(
+        LINE_LINUX.into(),
+        r"(?i)-linux-(FULL|UPDATE)\.zip$".to_string(),
     );
     map
 }
@@ -271,7 +294,7 @@ impl Default for Config {
             line_keywords: default_line_keywords(),
             asset_patterns: default_asset_patterns(),
             download_dir: String::new(),
-            source_priority: Vec::new(),
+            source_priority: vec!["larpcity".into(), "gtahub".into(), "github".into()],
             installed_line: String::new(),
             installed_channel: String::new(),
             installed_version: DEFAULT_VERSION.into(),
@@ -294,7 +317,25 @@ impl Config {
     pub fn load(path: &std::path::Path) -> Self {
         match std::fs::read_to_string(path) {
             Ok(text) => match serde_json::from_str::<Config>(&text) {
-                Ok(config) => config,
+                Ok(mut config) => {
+                    // v2: automatic download/apply used to be on; they now start off.
+                    if config.schema_version < 2 {
+                        config.update.auto_download = false;
+                        config.update.auto_apply = false;
+                        config.schema_version = 2;
+                    }
+                    // v3: three mirrors and anchored, asset-name-only patterns.
+                    // The old lists cannot be reused, so they are replaced once.
+                    if config.schema_version < 3 {
+                        config.sources = UpdateSource::defaults();
+                        config.source_priority =
+                            vec!["larpcity".into(), "gtahub".into(), "github".into()];
+                        config.asset_patterns = default_asset_patterns();
+                        config.include_prerelease = false;
+                        config.schema_version = SCHEMA_VERSION;
+                    }
+                    config
+                }
                 Err(error) => {
                     eprintln!("config: ignoring unreadable file ({}): {error}", path.display());
                     let backup = path.with_extension("json.broken");

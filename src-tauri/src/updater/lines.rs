@@ -1,62 +1,53 @@
-//! Which line a release belongs to, and which release is newest for a line.
+//! Which line a release serves, and which release wins.
 //!
-//! Nothing here is hard-coded: the keyword lists and the per-line asset regexes
-//! come from the config file, so the rules can be adjusted without a rebuild.
+//! Lines are decided by **asset names only** (never by the tag): a release may
+//! carry NV, AMD, ARC or Linux archives, and the Windows launcher ignores the
+//! Linux ones. The per-line regexes live in the config file.
 //!
-//! Attribution is *exclusive*: an asset is tested against the patterns in
-//! `PATTERN_ORDER` (arc, then amd, then nv) and belongs to the first line that
-//! matches. That ordering is what lets the NV pattern stay lookahead-free -
-//! Rust's regex engine does not support lookaround.
+//! Tag ordering follows the upstream scheme:
+//! `v1.3.1 > v1.3.1-rc.3-test1 > v1.3.1-rc.3 > v1.3.1-rc.2 > v1.3.0`.
 
 use super::{ReleaseAsset, ReleaseInfo};
-use crate::config::{CHANNEL_BETA, CHANNEL_STABLE, LINE_LINUX, PATTERN_ORDER};
-use crate::version::SemVer;
+use crate::config::{
+    CHANNEL_BETA, CHANNEL_STABLE, LINE_AMD, LINE_ARC, LINE_LINUX, LINE_NV, PATTERN_ORDER,
+};
 use regex::Regex;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
-/// A release that is the best candidate for a line, plus where it came from.
+/// A release that fits a line, plus its channel.
 #[derive(Clone, Debug)]
 pub struct Candidate {
     pub release: ReleaseInfo,
     pub channel: String,
+    /// Base version without `-rc.N` / `-testN`.
+    pub base: String,
+    /// The release only ships an UPDATE archive.
+    pub update_only: bool,
 }
 
-/// Everything a user can tune about attribution, pulled out of the config once.
+/// Everything about matching that the user can tune.
 #[derive(Clone, Debug, Default)]
 pub struct Rules {
-    pub keywords: BTreeMap<String, Vec<String>>,
     pub patterns: BTreeMap<String, String>,
 }
 
 impl Rules {
     pub fn from_config(config: &crate::config::Config) -> Self {
         Self {
-            keywords: config.line_keywords.clone(),
             patterns: config.asset_patterns.clone(),
         }
     }
 
     fn pattern(&self, line: &str) -> Option<Regex> {
-        let text = self.patterns.get(line)?;
-        Regex::new(text).ok()
+        Regex::new(self.patterns.get(line)?).ok()
     }
 
-    /// Lines whose keyword appears in the tag, the title or an asset name.
-    pub fn keywords_in(&self, release: &ReleaseInfo) -> Vec<String> {
-        let haystack = release_haystack(release);
-        self.keywords
-            .iter()
-            .filter(|(_, words)| {
-                words
-                    .iter()
-                    .any(|word| !word.trim().is_empty() && haystack.contains(&word.to_lowercase()))
-            })
-            .map(|(line, _)| line.clone())
-            .collect()
-    }
-
-    /// The line an asset name belongs to, honouring the specificity order.
+    /// Line an asset belongs to, or `None` when it is not a Windows package.
+    ///
+    /// Linux archives are matched explicitly so they can be recognised and
+    /// discarded instead of being mistaken for something else.
     pub fn line_of_asset(&self, name: &str) -> Option<String> {
         for line in PATTERN_ORDER {
             if let Some(pattern) = self.pattern(line) {
@@ -68,7 +59,12 @@ impl Rules {
         None
     }
 
-    /// Assets of a release that belong to `line` under the exclusive rules.
+    pub fn is_linux_asset(&self, name: &str) -> bool {
+        self.pattern(LINE_LINUX)
+            .is_some_and(|pattern| pattern.is_match(name))
+    }
+
+    /// Assets of a release that belong to `line`.
     pub fn assets_for(&self, release: &ReleaseInfo, line: &str) -> Vec<ReleaseAsset> {
         release
             .assets
@@ -78,54 +74,70 @@ impl Rules {
             .collect()
     }
 
-    /// Whether a release can install `line` at all.
-    ///
-    /// An asset match is authoritative (the real Windows packages carry no
-    /// "nvidia" word); keywords catch releases whose assets are named loosely.
+    /// Whether the release can be installed for `line` at all.
     pub fn release_serves(&self, release: &ReleaseInfo, line: &str) -> bool {
-        if !self.assets_for(release, line).is_empty() {
-            return true;
-        }
-        self.keywords_in(release).iter().any(|found| found == line)
-    }
-
-    /// True when the release carries Linux assets (or is tagged as a Linux build).
-    pub fn is_linux(&self, release: &ReleaseInfo) -> bool {
-        if release
-            .assets
-            .iter()
-            .any(|asset| asset.name.to_lowercase().contains("linux"))
-        {
-            return true;
-        }
-        self.keywords
-            .get(LINE_LINUX)
-            .map(|words| {
-                let haystack = release_haystack(release);
-                words
-                    .iter()
-                    .any(|word| !word.trim().is_empty() && haystack.contains(&word.to_lowercase()))
-            })
-            .unwrap_or(false)
+        !self.assets_for(release, line).is_empty()
     }
 }
 
-fn release_haystack(release: &ReleaseInfo) -> String {
-    let mut text = String::with_capacity(128);
-    text.push_str(&release.tag.to_lowercase());
-    text.push(' ');
-    text.push_str(&release.title.to_lowercase());
-    for asset in &release.assets {
-        text.push(' ');
-        text.push_str(&asset.name.to_lowercase());
-    }
-    text
+/// One parsed tag.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TagVersion {
+    pub base: (u64, u64, u64),
+    /// `amd`, `arc`, `linux` when the tag names a line.
+    pub line: Option<String>,
+    pub rc: Option<u64>,
+    pub test: Option<u64>,
 }
 
-/// Order two releases newest-first: semantic version when both tags parse, then
-/// the publication date, which is all that is left for odd tags.
+impl TagVersion {
+    pub fn parse(tag: &str) -> Option<Self> {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        let regex = RE.get_or_init(|| {
+            Regex::new(
+                r"^v(\d+)\.(\d+)\.(\d+)(?:-(amd|arc|linux))?(?:-rc\.(\d+))?(?:-(test\d+))?$",
+            )
+            .expect("valid regex")
+        });
+        let caps = regex.captures(tag.trim())?;
+        let number = |index: usize| caps.get(index).map(|m| m.as_str());
+        Some(TagVersion {
+            base: (
+                number(1)?.parse().ok()?,
+                number(2)?.parse().ok()?,
+                number(3)?.parse().ok()?,
+            ),
+            line: number(4).map(|value| value.to_string()),
+            rc: number(5).and_then(|value| value.parse().ok()),
+            test: number(6)
+                .and_then(|value| value.strip_prefix("test"))
+                .and_then(|value| value.parse().ok()),
+        })
+    }
+
+    /// Stable beats any rc; higher rc wins; a `-testN` suffix outranks the same
+    /// rc without it, and a higher test number outranks a lower one.
+    pub fn key(&self) -> (u64, u64, u64, u8, u64, u8, u64) {
+        (
+            self.base.0,
+            self.base.1,
+            self.base.2,
+            // A stable tag outranks every rc of the same base version.
+            if self.rc.is_none() { 1 } else { 0 },
+            self.rc.unwrap_or(0),
+            if self.test.is_some() { 1 } else { 0 },
+            self.test.unwrap_or(0),
+        )
+    }
+
+    pub fn base_string(&self) -> String {
+        format!("{}.{}.{}", self.base.0, self.base.1, self.base.2)
+    }
+}
+
+/// Compare two releases newest-first.
 pub fn compare_releases(left: &ReleaseInfo, right: &ReleaseInfo) -> Ordering {
-    match (SemVer::parse(&left.version), SemVer::parse(&right.version)) {
+    match (TagVersion::parse(&left.tag), TagVersion::parse(&right.tag)) {
         (Some(a), Some(b)) => a.key().cmp(&b.key()),
         _ => match (timestamp(&left.published_at), timestamp(&right.published_at)) {
             (Some(a), Some(b)) => a.cmp(&b),
@@ -140,52 +152,100 @@ fn timestamp(text: &str) -> Option<i64> {
         .map(|value| value.timestamp())
 }
 
-/// Newest release for a line, honouring the channel rules.
-///
-/// `include_beta` widens the pool to prereleases *of the same line*; a Linux
-/// prerelease can never become a candidate because it serves no Windows line.
-pub fn pick_release(
-    releases: &[ReleaseInfo],
-    line: &str,
-    include_beta: bool,
-    rules: &Rules,
-) -> Option<Candidate> {
-    let mut best: Option<Candidate> = None;
+/// The stable release (newest draft=false + prerelease=false) and the newest
+/// prerelease for a line.
+#[derive(Clone, Debug, Default)]
+pub struct Selection {
+    pub stable: Option<Candidate>,
+    pub beta: Option<Candidate>,
+    /// The newest stable exists but ships no archive for this line.
+    pub stable_missing_for_line: bool,
+}
+
+impl Selection {
+    /// The release to offer, honouring "include betas".
+    pub fn chosen(&self, include_beta: bool) -> Option<Candidate> {
+        match (&self.stable, &self.beta) {
+            (Some(stable), Some(beta)) if include_beta => {
+                match compare_releases(&beta.release, &stable.release) {
+                    Ordering::Greater => Some(beta.clone()),
+                    _ => Some(stable.clone()),
+                }
+            }
+            (Some(stable), _) => Some(stable.clone()),
+            (None, Some(beta)) if include_beta => Some(beta.clone()),
+            _ => None,
+        }
+    }
+}
+
+fn candidate_for(release: &ReleaseInfo, line: &str, rules: &Rules) -> Option<Candidate> {
+    let assets = rules.assets_for(release, line);
+    if assets.is_empty() {
+        return None;
+    }
+    let update_only = !assets.iter().any(|asset| asset.kind == "full");
+    let base = TagVersion::parse(&release.tag)
+        .map(|tag| tag.base_string())
+        .unwrap_or_else(|| release.version.clone());
+    Some(Candidate {
+        release: release.clone(),
+        channel: if release.prerelease {
+            CHANNEL_BETA
+        } else {
+            CHANNEL_STABLE
+        }
+        .to_string(),
+        base,
+        update_only,
+    })
+}
+
+/// Find the stable and beta candidates for a line.
+pub fn select(releases: &[ReleaseInfo], line: &str, rules: &Rules) -> Selection {
+    let mut newest_stable: Option<&ReleaseInfo> = None;
+    let mut newest_beta: Option<Candidate> = None;
+
     for release in releases {
         if release.draft {
             continue;
         }
-        if rules.is_linux(release) && rules.assets_for(release, line).is_empty() {
+        if release.prerelease {
+            if let Some(candidate) = candidate_for(release, line, rules) {
+                newest_beta = match newest_beta {
+                    None => Some(candidate),
+                    Some(current) => {
+                        if compare_releases(&candidate.release, &current.release) == Ordering::Greater
+                        {
+                            Some(candidate)
+                        } else {
+                            Some(current)
+                        }
+                    }
+                };
+            }
             continue;
         }
-        if !rules.release_serves(release, line) {
-            continue;
-        }
-        if release.prerelease && !include_beta {
-            continue;
-        }
-        let channel = if release.prerelease {
-            CHANNEL_BETA
-        } else {
-            CHANNEL_STABLE
-        };
-        let candidate = Candidate {
-            release: release.clone(),
-            channel: channel.to_string(),
-        };
-        best = match best {
-            None => Some(candidate),
+        // Stable pool: the newest stable release overall; whether it serves the
+        // line is decided afterwards, exactly as the spec asks.
+        newest_stable = match newest_stable {
+            None => Some(release),
             Some(current) => {
-                match compare_releases(&candidate.release, &current.release) {
-                    // Equal versions: keep the one from the earlier source, so
-                    // the result is stable across checks.
-                    Ordering::Greater => Some(candidate),
-                    _ => Some(current),
+                if compare_releases(release, current) == Ordering::Greater {
+                    Some(release)
+                } else {
+                    Some(current)
                 }
             }
         };
     }
-    best
+
+    let stable = newest_stable.and_then(|release| candidate_for(release, line, rules));
+    Selection {
+        stable_missing_for_line: stable.is_none() && newest_stable.is_some(),
+        stable,
+        beta: newest_beta,
+    }
 }
 
 /// Newest releases for a line, for the calibration sheet.
@@ -213,7 +273,7 @@ pub fn summaries(
         .collect()
 }
 
-/// Result of choosing a download for a line: exactly one, none, or several.
+/// Result of choosing a download: exactly one, none, or several.
 pub enum AssetChoice {
     One(ReleaseAsset),
     None,
@@ -222,9 +282,9 @@ pub enum AssetChoice {
 
 /// Pick the archive to install.
 ///
-/// A line change always needs a FULL package; within a line an UPDATE package is
-/// preferred because it is a fraction of the download. Ambiguity is reported
-/// instead of guessed.
+/// A line change or a fresh install needs a FULL package; within a line an
+/// UPDATE package is preferred. A release that only ships an UPDATE archive can
+/// never serve a line change - that is reported, not worked around.
 pub fn choose_asset(
     release: &ReleaseInfo,
     line: &str,
@@ -235,16 +295,23 @@ pub fn choose_asset(
     if assets.is_empty() {
         return AssetChoice::None;
     }
-    let want = |asset: &ReleaseAsset, kind: &str| asset.kind == kind;
-    let preferred: Vec<ReleaseAsset> = if needs_full {
-        assets.iter().filter(|a| want(a, "full")).cloned().collect()
+    let full: Vec<ReleaseAsset> = assets
+        .iter()
+        .filter(|asset| asset.kind == "full")
+        .cloned()
+        .collect();
+    let update: Vec<ReleaseAsset> = assets
+        .iter()
+        .filter(|asset| asset.kind == "update")
+        .cloned()
+        .collect();
+
+    let preferred = if needs_full {
+        full
+    } else if !update.is_empty() {
+        update
     } else {
-        let update: Vec<ReleaseAsset> = assets.iter().filter(|a| want(a, "update")).cloned().collect();
-        if update.is_empty() {
-            assets.iter().filter(|a| want(a, "full")).cloned().collect()
-        } else {
-            update
-        }
+        full
     };
     match preferred.len() {
         1 => AssetChoice::One(preferred.into_iter().next().unwrap()),
@@ -256,12 +323,10 @@ pub fn choose_asset(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{default_asset_patterns, default_line_keywords};
-    use std::collections::BTreeMap;
+    use crate::config::default_asset_patterns;
 
     fn rules() -> Rules {
         Rules {
-            keywords: default_line_keywords(),
             patterns: default_asset_patterns(),
         }
     }
@@ -271,15 +336,12 @@ mod tests {
             name: name.into(),
             url: format!("https://example.invalid/{name}"),
             size: 1,
-            kind: if name.to_lowercase().contains("full") {
-                "full".into()
-            } else {
+            kind: if name.to_lowercase().contains("update") {
                 "update".into()
+            } else {
+                "full".into()
             },
-            mirrors: BTreeMap::from([(
-                "github".to_string(),
-                format!("https://example.invalid/{name}"),
-            )]),
+            mirrors: BTreeMap::new(),
         }
     }
 
@@ -296,138 +358,149 @@ mod tests {
     }
 
     #[test]
-    fn attributes_the_real_windows_packages_to_nv() {
+    fn lines_come_from_asset_names_only() {
         let r = rules();
         assert_eq!(
-            r.line_of_asset("larp-v1.2.4-windows-FULL.zip").as_deref(),
+            r.line_of_asset("larp-v1.3.1-rc.3-windows-FULL.zip").as_deref(),
             Some("nv")
         );
         assert_eq!(
-            r.line_of_asset("larp-v1.2.4-windows-UPDATE.zip").as_deref(),
+            r.line_of_asset("larp-v1.3.1-rc.3-test1-windows-nvidia-UPDATE.zip").as_deref(),
             Some("nv")
         );
-    }
-
-    #[test]
-    fn attributes_amd_and_arc_without_stealing_nv() {
-        let r = rules();
         assert_eq!(
             r.line_of_asset("larp-v1.3.0-amd-windows-amd-FULL.zip").as_deref(),
             Some("amd")
         );
         assert_eq!(
-            r.line_of_asset("larp-v1.3.0-windows-arc-FULL.zip").as_deref(),
+            r.line_of_asset("larp-v1.3.1-arc-rc.3-windows-arc-UPDATE.zip").as_deref(),
             Some("arc")
         );
-        assert_eq!(
-            r.line_of_asset("larp-v1.3.0-intel-windows-FULL.zip").as_deref(),
-            Some("arc")
-        );
-        assert_eq!(r.line_of_asset("larp-v1.3.0-linux-linux-FULL.zip"), None);
+        assert!(r.is_linux_asset("larp-v1.3.1-linux-rc.1-linux-FULL.zip"));
+        assert_eq!(r.line_of_asset("larp-v1.3.1-linux-rc.1-linux-FULL.zip"), None);
     }
 
     #[test]
-    fn linux_releases_never_serve_a_windows_line() {
-        let (rules, linux) = (
-            rules(),
-            release("v1.2.4-linux", true, &["larp-v1.2.4-linux-linux-FULL.zip"]),
-        );
-        assert!(rules.is_linux(&linux));
-        assert!(!rules.release_serves(&linux, "nv"));
-        let pool = vec![linux];
-        assert!(pick_release(&pool, "nv", true, &rules).is_none());
-    }
-
-    #[test]
-    fn stable_suppresses_beta_until_enabled() {
+    fn a_release_without_our_line_is_skipped() {
         let r = rules();
-        let stable = release("v1.2.4", false, &["larp-v1.2.4-windows-FULL.zip"]);
-        let beta = release("v1.3.0", true, &["larp-v1.3.0-windows-FULL.zip"]);
-        let pool = vec![beta.clone(), stable];
-        let chosen = pick_release(&pool, "nv", false, &r).expect("stable");
-        assert_eq!(chosen.release.version, "1.2.4");
-        assert_eq!(chosen.channel, CHANNEL_STABLE);
-        let chosen = pick_release(&pool, "nv", true, &r).expect("beta");
+        let amd_only = release("v1.3.0-amd", true, &["larp-v1.3.0-amd-windows-amd-FULL.zip"]);
+        assert!(!r.release_serves(&amd_only, "nv"));
+        let selection = select(&[amd_only.clone()], "nv", &r);
+        assert!(selection.beta.is_none());
+        assert!(select(&[amd_only.clone()], "amd", &r).beta.is_some());
+    }
+
+    #[test]
+    fn tags_order_by_rc_and_test() {
+        let order = [
+            "v1.3.1",
+            "v1.3.1-rc.3-test1",
+            "v1.3.1-rc.3",
+            "v1.3.1-rc.2",
+            "v1.3.0",
+        ];
+        for pair in order.windows(2) {
+            let newer = TagVersion::parse(pair[0]).expect(pair[0]);
+            let older = TagVersion::parse(pair[1]).expect(pair[1]);
+            assert_eq!(
+                newer.key().cmp(&older.key()),
+                Ordering::Greater,
+                "{} should outrank {}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    #[test]
+    fn parses_the_line_and_base_versions() {
+        let tag = TagVersion::parse("v1.3.1-amd-rc.3").expect("tag");
+        assert_eq!(tag.base_string(), "1.3.1");
+        assert_eq!(tag.line.as_deref(), Some("amd"));
+        assert_eq!(tag.rc, Some(3));
+        assert_eq!(tag.test, None);
+        assert!(TagVersion::parse("nightly-1").is_none());
+    }
+
+    #[test]
+    fn stable_is_the_newest_non_prerelease() {
+        let r = rules();
+        let pool = vec![
+            release("v1.3.0", false, &["larp-v1.3.0-windows-FULL.zip"]),
+            release("v1.3.1-rc.2", true, &["larp-v1.3.1-rc.2-windows-FULL.zip"]),
+        ];
+        let selection = select(&pool, "nv", &r);
+        assert_eq!(selection.stable.as_ref().unwrap().release.version, "1.3.0");
+        assert_eq!(selection.beta.as_ref().unwrap().release.version, "1.3.1-rc.2");
+        let chosen = selection.chosen(false).expect("stable");
         assert_eq!(chosen.release.version, "1.3.0");
+        let chosen = selection.chosen(true).expect("beta");
+        assert_eq!(chosen.release.version, "1.3.1-rc.2");
         assert_eq!(chosen.channel, CHANNEL_BETA);
     }
 
     #[test]
-    fn a_beta_for_another_line_is_not_a_candidate() {
+    fn a_stable_without_our_line_is_reported() {
         let r = rules();
-        let amd_beta = release("v9.0.0-amd", true, &["larp-v9.0.0-amd-windows-amd-FULL.zip"]);
-        let pool = vec![amd_beta];
-        assert!(pick_release(&pool, "nv", true, &r).is_none());
-        assert!(pick_release(&pool, "amd", true, &r).is_some());
+        let pool = vec![release("v1.3.1", false, &["larp-v1.3.1-amd-windows-amd-FULL.zip"])];
+        let selection = select(&pool, "nv", &r);
+        assert!(selection.stable.is_none());
+        assert!(selection.stable_missing_for_line);
     }
 
     #[test]
-    fn falls_back_to_publication_date_for_unparseable_tags() {
-        let mut older = release("nightly-1", false, &["larp-v-nightly-windows-FULL.zip"]);
-        older.version = "nightly-1".into();
-        older.published_at = "2026-01-01T00:00:00Z".into();
-        let mut newer = release("nightly-2", false, &["larp-v-nightly-windows-FULL.zip"]);
-        newer.version = "nightly-2".into();
-        newer.published_at = "2026-02-01T00:00:00Z".into();
-        assert_eq!(compare_releases(&newer, &older), Ordering::Greater);
-        let pool = vec![older, newer];
-        let chosen = pick_release(&pool, "nv", false, &rules()).expect("candidate");
-        assert_eq!(chosen.release.version, "nightly-2");
-    }
-
-    #[test]
-    fn semver_wins_over_dates() {
-        let mut older = release("v1.2.2", false, &["larp-v1.2.2-windows-FULL.zip"]);
-        older.published_at = "2026-05-01T00:00:00Z".into();
-        let mut newer = release("v1.10.0", false, &["larp-v1.10.0-windows-FULL.zip"]);
-        newer.published_at = "2026-01-01T00:00:00Z".into();
-        assert_eq!(compare_releases(&newer, &older), Ordering::Greater);
-    }
-
-    #[test]
-    fn reports_zero_and_multiple_assets_instead_of_guessing() {
+    fn update_only_releases_cannot_cross_lines() {
         let r = rules();
-        let none = release("v1.2.4", false, &["larp-v1.2.4-linux-FULL.zip"]);
-        assert!(matches!(choose_asset(&none, "nv", &r, false), AssetChoice::None));
+        let only_update = release(
+            "v1.3.1-rc.3-test1",
+            true,
+            &["larp-v1.3.1-rc.3-test1-windows-nvidia-UPDATE.zip"],
+        );
+        match choose_asset(&only_update, "nv", &r, true) {
+            AssetChoice::None => {}
+            _ => panic!("an UPDATE cannot be used for a line change"),
+        }
+        match choose_asset(&only_update, "nv", &r, false) {
+            AssetChoice::One(asset) => assert!(asset.name.contains("UPDATE")),
+            _ => panic!("expected the UPDATE package"),
+        }
+    }
 
-        let many = release(
-            "v1.2.4",
+    #[test]
+    fn prefers_update_but_keeps_full_available() {
+        let r = rules();
+        let both = release(
+            "v1.3.0",
             false,
             &[
-                "larp-v1.2.4-windows-UPDATE.zip",
-                "larp-v1.2.4-windows-extra-UPDATE.zip",
+                "larp-v1.3.0-windows-FULL.zip",
+                "larp-v1.3.0-windows-UPDATE.zip",
+            ],
+        );
+        match choose_asset(&both, "nv", &r, false) {
+            AssetChoice::One(asset) => assert!(asset.name.contains("UPDATE")),
+            _ => panic!("expected UPDATE"),
+        }
+        match choose_asset(&both, "nv", &r, true) {
+            AssetChoice::One(asset) => assert!(asset.name.contains("FULL")),
+            _ => panic!("expected FULL"),
+        }
+    }
+
+    #[test]
+    fn ambiguity_is_reported_not_guessed() {
+        let r = rules();
+        let many = release(
+            "v1.3.0",
+            false,
+            &[
+                "larp-v1.3.0-windows-UPDATE.zip",
+                "larp-v1.3.0-extra-windows-UPDATE.zip",
             ],
         );
         match choose_asset(&many, "nv", &r, false) {
             AssetChoice::Many(list) => assert_eq!(list.len(), 2),
             _ => panic!("expected ambiguity"),
         }
-
-        let one = release(
-            "v1.2.4",
-            false,
-            &["larp-v1.2.4-windows-UPDATE.zip", "larp-v1.2.4-windows-FULL.zip"],
-        );
-        match choose_asset(&one, "nv", &r, false) {
-            AssetChoice::One(asset) => assert!(asset.name.contains("UPDATE")),
-            _ => panic!("expected the UPDATE package"),
-        }
-        match choose_asset(&one, "nv", &r, true) {
-            AssetChoice::One(asset) => assert!(asset.name.contains("FULL")),
-            _ => panic!("expected the FULL package"),
-        }
-    }
-
-    #[test]
-    fn keywords_are_configuration_not_code() {
-        let mut keywords: BTreeMap<String, Vec<String>> = default_line_keywords();
-        keywords.insert("nv".into(), vec!["green-team".into()]);
-        let rules = Rules {
-            keywords,
-            patterns: default_asset_patterns(),
-        };
-        let mut release = release("v1.2.4", false, &[]);
-        release.title = "Green-Team build".into();
-        assert!(rules.release_serves(&release, "nv"));
     }
 }

@@ -76,7 +76,7 @@ pub fn list_url(source: &UpdateSource) -> String {
     let base = source.base.trim_end_matches('/');
     match source.kind.as_str() {
         "forgejo" => format!(
-            "{base}/api/v1/repos/{}/{}/releases?limit=20",
+            "{base}/api/v1/repos/{}/{}/releases?limit=50",
             source.owner, source.repo
         ),
         _ => format!(
@@ -238,7 +238,8 @@ fn merge_release(list: &mut Vec<ReleaseInfo>, incoming: ReleaseInfo, conflicts: 
 /// Turn one API object into the launcher's release model.
 fn parse_release(raw: RawRelease, source_id: &str) -> ReleaseInfo {
     let tag = raw.tag_name.trim().to_string();
-    let version = crate::version::normalize(&tag);
+    // Keep rc/test suffixes: they identify the build, not just the base version.
+    let version = tag.trim_start_matches(['v', 'V']).to_string();
     let notes = raw.body.unwrap_or_default();
     ReleaseInfo {
         title: raw.name.unwrap_or_else(|| tag.clone()),
@@ -379,7 +380,7 @@ mod tests {
         };
         assert_eq!(
             list_url(&forgejo),
-            "https://git.gtahub.st/api/v1/repos/gamingwithhomie69/larpcity/releases?limit=20"
+            "https://git.gtahub.st/api/v1/repos/gamingwithhomie69/larpcity/releases?limit=50"
         );
     }
 

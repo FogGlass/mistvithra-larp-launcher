@@ -312,6 +312,8 @@ export interface UpdateState {
   lineUnknown: boolean;
   /** A known line change: FULL package + explicit confirmation. */
   needsFull: boolean;
+  /** Only an UPDATE exists and the installed base version differs. */
+  updateOnlyRisk: boolean;
   /** No source published a hash for the chosen file. */
   shaMissing: boolean;
   /** The user accepted an unverified download. */

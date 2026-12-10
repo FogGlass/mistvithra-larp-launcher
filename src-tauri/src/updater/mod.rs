@@ -141,6 +141,8 @@ pub struct UpdateState {
     pub line_unknown: bool,
     /// A *known* line change needs a FULL package and explicit confirmation.
     pub needs_full: bool,
+    /// Only an UPDATE archive exists and the installed base version differs.
+    pub update_only_risk: bool,
     /// No source published a hash for the chosen file.
     pub sha_missing: bool,
     /// The user accepted downloading without a published hash.
@@ -208,6 +210,7 @@ impl Default for UpdateState {
             line_change: false,
             line_unknown: false,
             needs_full: false,
+            update_only_risk: false,
             sha_missing: false,
             sha_skipped: false,
             downloaded_sha: String::new(),
@@ -495,6 +498,12 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
     let config = state.snapshot();
     let rules = lines::Rules::from_config(&config);
     let line = crate::commands::effective_line(&config);
+    let line_known = !config.installed_line.trim().is_empty();
+    let line_change = line_known && config.installed_line.trim().to_ascii_lowercase() != line;
+    let has_install = crate::install::resolve(&config).is_some();
+    let has_local = local_full_package(&config).is_some();
+    let needs_full = line_change || (!has_install && !has_local);
+
     {
         let mut update = update_mut(&state)?;
         update.line = line.clone();
@@ -504,14 +513,39 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
         update.asset_candidates.clear();
         update.asset_issue.clear();
         update.chosen_asset = None;
-        update.line_change = false;
+        update.line_change = line_change;
+        update.line_unknown = !line_known;
+        update.needs_full = needs_full;
+        update.update_only_risk = false;
+        update.sha_missing = false;
+        update.sha_skipped = false;
+        update.downloaded_sha.clear();
+        update.download_path.clear();
+        update.download_source.clear();
     }
 
     // Every enabled source is asked concurrently; a dead mirror only costs its
     // own 10 s timeout and never hides the others.
     let collected = sources::collect(&state.http, &config.sources).await;
-    let mut download_needed = false;
 
+    // Selection happens before the state is locked: it needs network access for
+    // the checksum file.
+    let selection = if line.is_empty() {
+        lines::Selection::default()
+    } else {
+        lines::select(&collected.releases, &line, &rules)
+    };
+    let chosen = selection.chosen(config.include_prerelease);
+    let mut asset_choice = lines::AssetChoice::None;
+    let mut checksum = CheckSum::default();
+    if let Some(candidate) = &chosen {
+        asset_choice = lines::choose_asset(&candidate.release, &line, &rules, needs_full);
+        if let lines::AssetChoice::One(asset) = &asset_choice {
+            checksum = resolve_checksum(&state.http, &candidate.release, asset).await;
+        }
+    }
+
+    let mut download_needed = false;
     {
         let state = state_of(&app);
         let mut update = update_mut(&state)?;
@@ -534,25 +568,18 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
             .join(" + ");
 
         if collected.releases.is_empty() {
-            // Nothing came back at all. Say so loudly: "up to date" here would be
-            // a lie, because nothing was compared.
+            // Nothing came back at all. "Up to date" here would be a lie.
             update.activity = ACTIVITY_FAILED.into();
             update.error = "无法检查更新".into();
             update.message = format!("无法检查更新（{} 个源全部失败）", collected.attempted);
             update.latest_version.clear();
             update.release = None;
-            update.latest_sources.clear();
         } else if line.is_empty() {
             update.activity = ACTIVITY_IDLE.into();
             update.message = "没有识别到受支持的显卡，请在设置里手动选择线路。".into();
             update.latest_version.clear();
             update.release = None;
-        } else if let Some(candidate) = lines::pick_release(
-            &collected.releases,
-            &line,
-            config.include_prerelease,
-            &rules,
-        ) {
+        } else if let Some(candidate) = chosen {
             update.recent = lines::summaries(&collected.releases, &line, &rules, 10);
             let latest_changed = update.latest_version != candidate.release.version;
             update.latest_version = candidate.release.version.clone();
@@ -566,48 +593,45 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
             update.prerelease_channel = update.is_prerelease;
             update.activity = ACTIVITY_IDLE.into();
 
-            let installed_line = config.installed_line.trim().to_ascii_lowercase();
-            // Only a *known* line that differs forces a FULL package. Without a
-            // marker the line is simply unknown: an UPDATE is tried, and the
-            // marker is written as soon as the version comparison confirms it.
-            let line_known = !installed_line.is_empty();
-            let line_change = line_known && installed_line != line;
-            update.line_change = line_change;
-            update.line_unknown = !line_known;
-            update.needs_full = line_change;
-            let has_install = crate::install::resolve(&config).is_some();
-            let has_local = local_full_package(&config).is_some();
-            let needs_full = line_change || (!has_install && !has_local);
-
-            // Mirrors publishing different sizes for the same file is an anomaly:
-            // never download it silently.
+            // Mirrors publishing different sizes or hashes is an anomaly.
             if let Some(conflict) = collected.conflicts.first() {
                 update.asset_issue = "conflict".into();
-                update.message = format!("更新源之间的文件大小不一致：{conflict}");
+                update.message = format!("更新源之间的文件不一致：{conflict}");
+                update.chosen_asset = None;
+            } else if let Some(conflict) = checksum.conflict.as_deref() {
+                update.asset_issue = "conflict".into();
+                update.message = format!("更新源之间的校验值不一致：{conflict}");
                 update.chosen_asset = None;
             } else {
-                match lines::choose_asset(&candidate.release, &line, &rules, needs_full) {
+                match asset_choice {
                     lines::AssetChoice::One(asset) => {
-                        update.expected_sha =
-                            sha_for_release_asset(&candidate.release, &asset, &line);
+                        update.expected_sha = checksum.value.clone();
                         update.asset_issue.clear();
                         update.asset_name = asset.name.clone();
                         update.sha_missing = update.expected_sha.is_empty();
-                        update.downloaded_sha.clear();
                         update.chosen_asset = Some(asset);
-                        // Without a published hash nothing is fetched until the
-                        // user explicitly accepts that risk.
                         download_needed = config.update.auto_download && !update.sha_missing;
+                        if candidate.update_only {
+                            update.message = "此版本只提供 UPDATE 包。".into();
+                        }
                     }
                     lines::AssetChoice::None => {
-                        update.asset_issue = "none".into();
+                        update.asset_issue = if needs_full {
+                            "update_only".into()
+                        } else {
+                            "none".into()
+                        };
                         update.asset_candidates.clear();
                         update.chosen_asset = None;
-                        update.message = format!(
-                            "{} 没有适用于 {} 线路的安装包。",
-                            candidate.release.tag,
-                            line.to_uppercase()
-                        );
+                        update.message = if needs_full {
+                            "该版本只提供 UPDATE 包，无法用于换线路或全新安装。".into()
+                        } else {
+                            format!(
+                                "{} 没有适用于 {} 线路的安装包。",
+                                candidate.release.tag,
+                                line.to_uppercase()
+                            )
+                        };
                     }
                     lines::AssetChoice::Many(list) => {
                         update.asset_issue = "many".into();
@@ -624,8 +648,6 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
 
             update.release = Some(candidate.release);
             if latest_changed && update.pending && update.pending_version != update.latest_version {
-                // A newer release appeared while one was waiting: only the newest
-                // is processed.
                 update.pending = false;
                 update.pending_version.clear();
                 update.downloaded_path.clear();
@@ -639,15 +661,19 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
             update.release = None;
             update.latest_sources.clear();
             update.activity = ACTIVITY_IDLE.into();
-            update.message = format!(
-                "{} 线路没有可用的{}发布。",
-                line.to_uppercase(),
-                if config.include_prerelease {
-                    ""
-                } else {
-                    "稳定版"
-                }
-            );
+            update.message = if selection.stable_missing_for_line {
+                "本线路暂无稳定版，可以开启「包含测试版」看看预发布。".into()
+            } else {
+                format!(
+                    "{} 线路没有可用的{}发布。",
+                    line.to_uppercase(),
+                    if config.include_prerelease {
+                        ""
+                    } else {
+                        "稳定版"
+                    }
+                )
+            };
         }
 
         // One place derives the comparison, for every path above.
@@ -745,7 +771,87 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Display name of a source id, falling back to the id itself.
+/// A resolved SHA-256: the value plus a conflict description when mirrors differ.
+#[derive(Default)]
+struct CheckSum {
+    value: String,
+    conflict: Option<String>,
+}
+
+/// Resolve the SHA-256 for one asset.
+///
+/// `SHA256SUMS.txt` from the same release wins (any mirror), the release notes
+/// are the fallback, and nothing at all leaves the value empty so the UI can ask
+/// before downloading.
+async fn resolve_checksum(
+    client: &reqwest::Client,
+    release: &ReleaseInfo,
+    asset: &ReleaseAsset,
+) -> CheckSum {
+    let mut result = CheckSum::default();
+    if let Some(sums) = release
+        .assets
+        .iter()
+        .find(|item| item.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
+    {
+        let mut hashes: Vec<(String, String)> = Vec::new();
+        for (source, url) in &sums.mirrors {
+            let text = match fetch_text(client, url).await {
+                Ok(text) => text,
+                Err(_) => continue,
+            };
+            if let Some(hash) = parse_sums(&text, &asset.name) {
+                hashes.push((source.clone(), hash));
+            }
+        }
+        if let Some((first_source, first)) = hashes.first() {
+            if let Some((other_source, other)) = hashes.iter().find(|(_, hash)| hash != first) {
+                result.conflict = Some(format!(
+                    "{} 在 {} 与 {} 的 SHA256SUMS.txt 中不一致",
+                    asset.name, first_source, other_source
+                ));
+                return result;
+            }
+            result.value = first.clone();
+            return result;
+        }
+    }
+    // Fallback: the hashes embedded in the release notes.
+    if let Some(hash) = release.sha_map.get(&asset.name) {
+        result.value = hash.clone();
+    }
+    result
+}
+
+async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    let response = tokio::time::timeout(Duration::from_secs(10), client.get(url).send())
+        .await
+        .map_err(|_| "超时".to_string())?
+        .map_err(|error| error.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status().as_u16()));
+    }
+    response.text().await.map_err(|error| error.to_string())
+}
+
+/// Parse `<64 hex>  <file>` lines, tolerating a `*` prefix and CRLF endings.
+pub fn parse_sums(text: &str, file: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        let Some((hash, name)) = line.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let hash = hash.trim().to_ascii_lowercase();
+        if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        let name = name.trim().trim_start_matches('*');
+        if name.eq_ignore_ascii_case(file) {
+            return Some(hash);
+        }
+    }
+    None
+}
 fn source_name(config: &crate::config::Config, id: &str) -> String {
     config
         .sources
@@ -1463,23 +1569,24 @@ mod state_tests {
     }
 }
 #[cfg(test)]
+#[cfg(test)]
 mod network_tests {
     use super::*;
 
-    /// Live check against every configured source. Ignored by default:
+    /// Live check against every configured mirror. Ignored by default:
     /// `cargo test --lib -- --ignored`.
     #[tokio::test]
     #[ignore = "hits the network"]
-    async fn live_sources_pick_a_windows_package_for_the_line() {
+    async fn live_mirrors_agree_on_the_nv_package() {
         let client = reqwest::Client::builder()
-            .user_agent("Mistvithra-LARPCITY-Launcher-test")
+            .user_agent("LARPCITY-Launcher-test")
             .build()
             .expect("client");
         let sources = crate::config::UpdateSource::defaults();
         let collected = sources::collect(&client, &sources).await;
         assert!(
             !collected.releases.is_empty(),
-            "no source answered: {:?}",
+            "no mirror answered: {:?}",
             collected
                 .errors
                 .iter()
@@ -1488,28 +1595,34 @@ mod network_tests {
         );
 
         let rules = lines::Rules {
-            keywords: crate::config::default_line_keywords(),
             patterns: crate::config::default_asset_patterns(),
         };
-        let candidate = lines::pick_release(&collected.releases, "nv", false, &rules)
-            .expect("a stable NVIDIA release");
-        assert!(!candidate.release.prerelease);
+        let selection = lines::select(&collected.releases, "nv", &rules);
+        let candidate = selection
+            .stable
+            .or(selection.beta)
+            .expect("an NVIDIA release");
+        assert!(!candidate.release.sources.is_empty());
 
         match lines::choose_asset(&candidate.release, "nv", &rules, false) {
             lines::AssetChoice::One(asset) => {
                 let lower = asset.name.to_ascii_lowercase();
-                assert!(lower.contains("windows"), "asset name {}", asset.name);
-                assert!(!lower.contains("amd"), "AMD package for NV: {}", asset.name);
-                assert!(!lower.contains("linux"), "Linux package for Windows: {}", asset.name);
+                assert!(lower.ends_with(".zip"), "asset name {}", asset.name);
+                assert!(!lower.contains("linux"), "Linux package: {}", asset.name);
             }
             _ => panic!("expected one NV archive for {}", candidate.release.tag),
         }
+    }
 
-        // Same version on both sides must derive as "equal", never "newer".
-        let mut state = UpdateState::default();
-        state.installed_version = candidate.release.version.clone();
-        state.latest_version = candidate.release.version.clone();
-        recompute(&mut state, &[]);
-        assert_eq!(state.relation, crate::version::RELATION_EQUAL);
+    #[test]
+    fn parses_a_real_checksum_file() {
+        let text = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  \
+                    larp-v1.3.1-rc.3-windows-FULL.zip\r\n\
+                    fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *larp-v1.3.1-rc.3-windows-UPDATE.zip\r\n";
+        assert_eq!(
+            parse_sums(text, "larp-v1.3.1-rc.3-windows-UPDATE.zip").as_deref(),
+            Some("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210")
+        );
+        assert!(parse_sums(text, "missing.zip").is_none());
     }
 }

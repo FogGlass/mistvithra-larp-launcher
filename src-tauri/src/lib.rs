@@ -32,7 +32,7 @@ pub fn run() {
     paths::migrate_legacy_app_dir();
     let config = Config::load(&paths::config_path());
     let http = reqwest::Client::builder()
-        .user_agent("Mistvithra-LARPCITY-Launcher")
+        .user_agent(concat!("LARPCITY-Launcher/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(std::time::Duration::from_secs(20))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());

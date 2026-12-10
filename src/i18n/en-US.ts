@@ -98,6 +98,7 @@ export const enUS: Dict = {
     fromSource: "from {source}",
     assetCandidates: "Several archives match this release — pick one to download:",
     assetNone: "This release has no archive for the current line.",
+    updateOnlyRisk: "This release only ships an UPDATE package and its base version differs from the installed one; applying it may be incompatible.",
     lineChange: "The target line differs from the installed one: a FULL package is required, UPDATE cannot be layered.",
     mirrorHas: "on {sources}",
     shaMissingHint: "The release notes publish no SHA-256 for this file, so it cannot be verified. If you continue, the real SHA-256 is shown after downloading for you to compare.",

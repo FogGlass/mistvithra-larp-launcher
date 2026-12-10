@@ -19,7 +19,6 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug)]
 pub struct Candidate {
     pub release: ReleaseInfo,
-    pub source: String,
     pub channel: String,
 }
 
@@ -146,13 +145,13 @@ fn timestamp(text: &str) -> Option<i64> {
 /// `include_beta` widens the pool to prereleases *of the same line*; a Linux
 /// prerelease can never become a candidate because it serves no Windows line.
 pub fn pick_release(
-    releases: &[(ReleaseInfo, String)],
+    releases: &[ReleaseInfo],
     line: &str,
     include_beta: bool,
     rules: &Rules,
 ) -> Option<Candidate> {
     let mut best: Option<Candidate> = None;
-    for (release, source) in releases {
+    for release in releases {
         if release.draft {
             continue;
         }
@@ -172,7 +171,6 @@ pub fn pick_release(
         };
         let candidate = Candidate {
             release: release.clone(),
-            source: source.clone(),
             channel: channel.to_string(),
         };
         best = match best {
@@ -192,20 +190,20 @@ pub fn pick_release(
 
 /// Newest releases for a line, for the calibration sheet.
 pub fn summaries(
-    releases: &[(ReleaseInfo, String)],
+    releases: &[ReleaseInfo],
     line: &str,
     rules: &Rules,
     limit: usize,
 ) -> Vec<super::ReleaseSummary> {
-    let mut matching: Vec<&(ReleaseInfo, String)> = releases
+    let mut matching: Vec<&ReleaseInfo> = releases
         .iter()
-        .filter(|(release, _)| !release.draft && rules.release_serves(release, line))
+        .filter(|release| !release.draft && rules.release_serves(release, line))
         .collect();
-    matching.sort_by(|a, b| compare_releases(&b.0, &a.0));
+    matching.sort_by(|a, b| compare_releases(b, a));
     matching
         .into_iter()
         .take(limit)
-        .map(|(release, _)| super::ReleaseSummary {
+        .map(|release| super::ReleaseSummary {
             version: release.version.clone(),
             tag: release.tag.clone(),
             title: release.title.clone(),
@@ -278,6 +276,10 @@ mod tests {
             } else {
                 "update".into()
             },
+            mirrors: BTreeMap::from([(
+                "github".to_string(),
+                format!("https://example.invalid/{name}"),
+            )]),
         }
     }
 
@@ -332,7 +334,7 @@ mod tests {
         );
         assert!(rules.is_linux(&linux));
         assert!(!rules.release_serves(&linux, "nv"));
-        let pool = vec![(linux, "github".to_string())];
+        let pool = vec![linux];
         assert!(pick_release(&pool, "nv", true, &rules).is_none());
     }
 
@@ -341,10 +343,7 @@ mod tests {
         let r = rules();
         let stable = release("v1.2.4", false, &["larp-v1.2.4-windows-FULL.zip"]);
         let beta = release("v1.3.0", true, &["larp-v1.3.0-windows-FULL.zip"]);
-        let pool = vec![
-            (beta.clone(), "github".to_string()),
-            (stable, "github".to_string()),
-        ];
+        let pool = vec![beta.clone(), stable];
         let chosen = pick_release(&pool, "nv", false, &r).expect("stable");
         assert_eq!(chosen.release.version, "1.2.4");
         assert_eq!(chosen.channel, CHANNEL_STABLE);
@@ -357,7 +356,7 @@ mod tests {
     fn a_beta_for_another_line_is_not_a_candidate() {
         let r = rules();
         let amd_beta = release("v9.0.0-amd", true, &["larp-v9.0.0-amd-windows-amd-FULL.zip"]);
-        let pool = vec![(amd_beta, "github".to_string())];
+        let pool = vec![amd_beta];
         assert!(pick_release(&pool, "nv", true, &r).is_none());
         assert!(pick_release(&pool, "amd", true, &r).is_some());
     }
@@ -371,10 +370,7 @@ mod tests {
         newer.version = "nightly-2".into();
         newer.published_at = "2026-02-01T00:00:00Z".into();
         assert_eq!(compare_releases(&newer, &older), Ordering::Greater);
-        let pool = vec![
-            (older, "github".to_string()),
-            (newer, "github".to_string()),
-        ];
+        let pool = vec![older, newer];
         let chosen = pick_release(&pool, "nv", false, &rules()).expect("candidate");
         assert_eq!(chosen.release.version, "nightly-2");
     }

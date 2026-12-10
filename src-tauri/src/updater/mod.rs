@@ -24,10 +24,13 @@ use tauri::{AppHandle, Emitter, Manager};
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseAsset {
     pub name: String,
+    /// Primary URL (first mirror that answered); see `mirrors` for the rest.
     pub url: String,
     pub size: u64,
     /// `update`, `full`, `exe` or `other`.
     pub kind: String,
+    /// Source id -> download URL, so a failed mirror can fall back to another.
+    pub mirrors: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -49,8 +52,8 @@ pub struct ReleaseInfo {
     pub cache_label: String,
     /// File name to SHA-256, as parsed from the release notes.
     pub sha_map: BTreeMap<String, String>,
-    /// Id of the source this release was read from.
-    pub source: String,
+    /// Ids of every source that carries this release (mirrors are merged).
+    pub sources: Vec<String>,
 }
 
 /// One source that failed during the last check, kept for the UI.
@@ -120,8 +123,8 @@ pub struct UpdateState {
     pub line: String,
     /// True when the line came from the settings instead of DXGI.
     pub line_manual: bool,
-    /// Name of the source the newest release came from.
-    pub source: String,
+    /// Names of the sources that carry the newest release (mirrors).
+    pub latest_sources: Vec<String>,
     /// Sources that failed during the last check.
     pub source_errors: Vec<SourceErrorView>,
     /// The chosen release is a prerelease.
@@ -136,6 +139,18 @@ pub struct UpdateState {
     pub line_change: bool,
     /// No line marker yet (first run or a hand-copied install): FULL is safest.
     pub line_unknown: bool,
+    /// A *known* line change needs a FULL package and explicit confirmation.
+    pub needs_full: bool,
+    /// No source published a hash for the chosen file.
+    pub sha_missing: bool,
+    /// The user accepted downloading without a published hash.
+    pub sha_skipped: bool,
+    /// SHA-256 computed after downloading, for the user to check.
+    pub downloaded_sha: String,
+    /// Full path of the archive on disk.
+    pub download_path: String,
+    /// Source id actually used for the download.
+    pub download_source: String,
 
     pub release: Option<ReleaseInfo>,
     /// 0.0 - 1.0
@@ -184,7 +199,7 @@ impl Default for UpdateState {
             recent: Vec::new(),
             line: String::new(),
             line_manual: false,
-            source: String::new(),
+            latest_sources: Vec::new(),
             source_errors: Vec::new(),
             is_prerelease: false,
             asset_issue: String::new(),
@@ -192,6 +207,12 @@ impl Default for UpdateState {
             chosen_asset: None,
             line_change: false,
             line_unknown: false,
+            needs_full: false,
+            sha_missing: false,
+            sha_skipped: false,
+            downloaded_sha: String::new(),
+            download_path: String::new(),
+            download_source: String::new(),
             release: None,
             progress: 0.0,
             downloaded: 0,
@@ -478,7 +499,7 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
         let mut update = update_mut(&state)?;
         update.line = line.clone();
         update.line_manual = config.route.trim() != "auto";
-        update.source.clear();
+        update.latest_sources.clear();
         update.source_errors.clear();
         update.asset_candidates.clear();
         update.asset_issue.clear();
@@ -520,7 +541,7 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
             update.message = format!("无法检查更新（{} 个源全部失败）", collected.attempted);
             update.latest_version.clear();
             update.release = None;
-            update.source.clear();
+            update.latest_sources.clear();
         } else if line.is_empty() {
             update.activity = ACTIVITY_IDLE.into();
             update.message = "没有识别到受支持的显卡，请在设置里手动选择线路。".into();
@@ -535,47 +556,69 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
             update.recent = lines::summaries(&collected.releases, &line, &rules, 10);
             let latest_changed = update.latest_version != candidate.release.version;
             update.latest_version = candidate.release.version.clone();
-            update.source = source_name(&config, &candidate.source);
+            update.latest_sources = candidate
+                .release
+                .sources
+                .iter()
+                .map(|id| source_name(&config, id))
+                .collect();
             update.is_prerelease = candidate.channel == crate::config::CHANNEL_BETA;
             update.prerelease_channel = update.is_prerelease;
             update.activity = ACTIVITY_IDLE.into();
 
             let installed_line = config.installed_line.trim().to_ascii_lowercase();
-            let line_change = installed_line != line;
+            // Only a *known* line that differs forces a FULL package. Without a
+            // marker the line is simply unknown: an UPDATE is tried, and the
+            // marker is written as soon as the version comparison confirms it.
+            let line_known = !installed_line.is_empty();
+            let line_change = line_known && installed_line != line;
             update.line_change = line_change;
+            update.line_unknown = !line_known;
+            update.needs_full = line_change;
             let has_install = crate::install::resolve(&config).is_some();
             let has_local = local_full_package(&config).is_some();
-            // A line change cannot be layered as an UPDATE package: the shader
-            // translator differs, so the full runtime has to be installed.
-            let needs_full = line_change || installed_line.is_empty() || (!has_install && !has_local);
+            let needs_full = line_change || (!has_install && !has_local);
 
-            match lines::choose_asset(&candidate.release, &line, &rules, needs_full) {
-                lines::AssetChoice::One(asset) => {
-                    update.expected_sha = sha_for_release_asset(&candidate.release, &asset, &line);
-                    update.asset_issue.clear();
-                    update.asset_name = asset.name.clone();
-                    update.chosen_asset = Some(asset);
-                    download_needed = config.update.auto_download;
-                }
-                lines::AssetChoice::None => {
-                    update.asset_issue = "none".into();
-                    update.asset_candidates.clear();
-                    update.chosen_asset = None;
-                    update.message = format!(
-                        "{} 没有适用于 {} 线路的安装包。",
-                        candidate.release.tag,
-                        line.to_uppercase()
-                    );
-                }
-                lines::AssetChoice::Many(list) => {
-                    update.asset_issue = "many".into();
-                    update.message = format!(
-                        "{} 有 {} 个候选安装包，请手动选择。",
-                        candidate.release.tag,
-                        list.len()
-                    );
-                    update.asset_candidates = list;
-                    update.chosen_asset = None;
+            // Mirrors publishing different sizes for the same file is an anomaly:
+            // never download it silently.
+            if let Some(conflict) = collected.conflicts.first() {
+                update.asset_issue = "conflict".into();
+                update.message = format!("更新源之间的文件大小不一致：{conflict}");
+                update.chosen_asset = None;
+            } else {
+                match lines::choose_asset(&candidate.release, &line, &rules, needs_full) {
+                    lines::AssetChoice::One(asset) => {
+                        update.expected_sha =
+                            sha_for_release_asset(&candidate.release, &asset, &line);
+                        update.asset_issue.clear();
+                        update.asset_name = asset.name.clone();
+                        update.sha_missing = update.expected_sha.is_empty();
+                        update.downloaded_sha.clear();
+                        update.chosen_asset = Some(asset);
+                        // Without a published hash nothing is fetched until the
+                        // user explicitly accepts that risk.
+                        download_needed = config.update.auto_download && !update.sha_missing;
+                    }
+                    lines::AssetChoice::None => {
+                        update.asset_issue = "none".into();
+                        update.asset_candidates.clear();
+                        update.chosen_asset = None;
+                        update.message = format!(
+                            "{} 没有适用于 {} 线路的安装包。",
+                            candidate.release.tag,
+                            line.to_uppercase()
+                        );
+                    }
+                    lines::AssetChoice::Many(list) => {
+                        update.asset_issue = "many".into();
+                        update.message = format!(
+                            "{} 有 {} 个候选安装包，请手动选择。",
+                            candidate.release.tag,
+                            list.len()
+                        );
+                        update.asset_candidates = list;
+                        update.chosen_asset = None;
+                    }
                 }
             }
 
@@ -594,7 +637,7 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
             update.recent = lines::summaries(&collected.releases, &line, &rules, 10);
             update.latest_version.clear();
             update.release = None;
-            update.source.clear();
+            update.latest_sources.clear();
             update.activity = ACTIVITY_IDLE.into();
             update.message = format!(
                 "{} 线路没有可用的{}发布。",
@@ -609,6 +652,25 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
 
         // One place derives the comparison, for every path above.
         recompute(&mut update, &config.update.skipped);
+
+        // No marker yet and the numbers already agree: adopt the current line so
+        // the next check knows the runtime belongs to it (no FULL forced).
+        if update.relation == crate::version::RELATION_EQUAL
+            && !line.is_empty()
+            && config.installed_line.trim().is_empty()
+        {
+            drop(update);
+            if let Ok(mut live) = state.config.lock() {
+                live.installed_line = line.clone();
+                live.installed_channel = if config.include_prerelease {
+                    crate::config::CHANNEL_BETA.to_string()
+                } else {
+                    crate::config::CHANNEL_STABLE.to_string()
+                };
+            }
+            let _ = state.save_config();
+            update = update_mut(&state)?;
+        }
 
         // Low remaining quota: back off to the next hour after this result.
         if collected.rate_remaining >= 0 && collected.rate_remaining < 5 {
@@ -628,7 +690,7 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
     // Persist the schedule outcome.
     {
         let state = state_of(&app);
-        let (last_check, backoff, reason, remaining, activity, relation, installed, latest, message, source, line_now) = {
+        let (last_check, backoff, reason, remaining, activity, relation, installed, installed_src, latest, message, source, line_now) = {
             let update = state.update.lock().map_err(|_| "更新状态损坏".to_string())?;
             (
                 update.last_check,
@@ -638,19 +700,21 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
                 update.activity.clone(),
                 update.relation.clone(),
                 update.installed_version.clone(),
+                update.installed_source.clone(),
                 update.latest_version.clone(),
                 update.message.clone(),
-                update.source.clone(),
+                update.latest_sources.join("、"),
                 update.line.clone(),
             )
         };
         crate::logs::log_line(
             crate::install::resolve(&config).as_deref(),
             &format!(
-                "update: check -> {activity} relation={relation} line={} source={} installed={} latest={}{}",
+                "update: check -> {activity} relation={relation} line={} mirror={} installed={}({}) latest={}{}",
                 if line_now.is_empty() { "none" } else { line_now.as_str() },
                 if source.is_empty() { "-" } else { source.as_str() },
                 if installed.is_empty() { "unknown" } else { installed.as_str() },
+                if installed_src.is_empty() { "?" } else { installed_src.as_str() },
                 if latest.is_empty() { "unknown" } else { latest.as_str() },
                 if message.is_empty() {
                     String::new()
@@ -709,6 +773,9 @@ pub async fn download_release(app: AppHandle) -> Result<(), String> {
         let Some(release) = update.release.clone() else {
             return Err("还没有可下载的版本，请先检查更新。".into());
         };
+        if update.sha_missing && !update.sha_skipped {
+            return Err("发布说明里没有该文件的 SHA-256，请先确认是否跳过校验。".into());
+        }
         // The check already picked the archive (or reported ambiguity); reuse
         // that decision instead of guessing again here.
         match update.chosen_asset.clone() {
@@ -716,6 +783,8 @@ pub async fn download_release(app: AppHandle) -> Result<(), String> {
             None => {
                 return Err(if update.asset_issue == "many" {
                     "该发布有多个候选安装包，请先手动选择一个。".into()
+                } else if update.asset_issue == "conflict" {
+                    "更新源之间的文件大小不一致，请先处理该异常。".into()
                 } else {
                     "该发布里没有适用于当前线路的下载文件。".into()
                 })
@@ -724,9 +793,35 @@ pub async fn download_release(app: AppHandle) -> Result<(), String> {
     };
 
     let expected = sha_for_release_asset(&release, &asset, &line);
-    let dest = paths::scratch_dir().join(&asset.name);
-    if let Some(parent) = dest.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    // Download folder: the configured one, else `<launcher folder>\downloads`.
+    let folder = paths::download_dir(&config);
+    let dest = folder.join(&asset.name);
+    if let Err(error) = std::fs::create_dir_all(&folder) {
+        return Err(format!("无法创建下载目录 {}：{error}", folder.display()));
+    }
+    // Mirror order: the configured priority, then whatever else carries the file.
+    let mut order: Vec<String> = config
+        .source_priority
+        .iter()
+        .filter(|id| asset.mirrors.contains_key(*id))
+        .cloned()
+        .collect();
+    for id in asset.mirrors.keys() {
+        if !order.contains(id) {
+            order.push(id.clone());
+        }
+    }
+    // No mirror map (single source): fall back to the plain URL.
+    let candidates: Vec<(String, String)> = if order.is_empty() {
+        vec![(String::new(), asset.url.clone())]
+    } else {
+        order
+            .iter()
+            .filter_map(|id| asset.mirrors.get(id).map(|url| (id.clone(), url.clone())))
+            .collect()
+    };
+    if candidates.is_empty() || candidates.iter().all(|(_, url)| url.is_empty()) {
+        return Err("该文件没有可用的下载地址。".into());
     }
 
     let cancel = Arc::new(AtomicBool::new(false));
@@ -746,38 +841,68 @@ pub async fn download_release(app: AppHandle) -> Result<(), String> {
     emit(&app);
 
     let started = std::time::Instant::now();
-    let mut last_emit = std::time::Instant::now();
-    let app_for_progress = app.clone();
-    let result = download::fetch(
-        &state.http,
-        &asset.url,
-        &dest,
-        cancel.clone(),
-        move |downloaded, total| {
-            if last_emit.elapsed() < Duration::from_millis(220) {
-                return;
-            }
-            last_emit = std::time::Instant::now();
-            let handle = app_for_progress.clone();
-            let progress = if total > 0 {
-                (downloaded as f64 / total as f64).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            tauri::async_runtime::spawn(async move {
-                let state = handle.state::<AppState>();
-                if let Ok(mut update) = state.update.lock() {
-                    update.progress = progress;
-                    update.downloaded = downloaded;
-                    if total > 0 {
-                        update.total = total;
-                    }
+    let mut result: Result<u64, String> = Err("该文件没有可用的下载地址。".into());
+    let mut used_source = String::new();
+    for (source_id, url) in &candidates {
+        if dest.exists() {
+            let _ = std::fs::remove_file(&dest);
+        }
+        {
+            let mut update = state.update.lock().map_err(|_| "更新状态损坏".to_string())?;
+            update.download_source = source_id.clone();
+            update.download_path = dest.to_string_lossy().to_string();
+            update.message = format!("{}（{}）", asset.name, source_id);
+        }
+        emit(&app);
+
+        let mut last_emit = std::time::Instant::now();
+        let app_for_progress = app.clone();
+        let attempt = download::fetch(
+            &state.http,
+            url,
+            &dest,
+            cancel.clone(),
+            move |downloaded, total| {
+                if last_emit.elapsed() < Duration::from_millis(220) {
+                    return;
                 }
-                emit(&handle);
-            });
-        },
-    )
-    .await;
+                last_emit = std::time::Instant::now();
+                let handle = app_for_progress.clone();
+                let progress = if total > 0 {
+                    (downloaded as f64 / total as f64).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<AppState>();
+                    if let Ok(mut update) = state.update.lock() {
+                        update.progress = progress;
+                        update.downloaded = downloaded;
+                        if total > 0 {
+                            update.total = total;
+                        }
+                    }
+                    emit(&handle);
+                });
+            },
+        )
+        .await;
+
+        match attempt {
+            Ok(size) => {
+                result = Ok(size);
+                used_source = source_id.clone();
+                break;
+            }
+            Err(error) => {
+                result = Err(error);
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                // Fall through to the next mirror.
+            }
+        }
+    }
 
     if let Ok(mut slot) = state.cancel.lock() {
         *slot = None;
@@ -786,6 +911,15 @@ pub async fn download_release(app: AppHandle) -> Result<(), String> {
     match result {
         Ok(size) => {
             let apply_after = now() + config.update.apply_delay_minutes.max(0) as i64 * 60;
+            // No published hash: compute the real one so the user can check it.
+            let computed = if expected.is_empty() {
+                crate::version::file_hash(&dest).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let auto_apply_ok = config.update.auto_apply
+                && !config.update.apply_on_launch_only
+                && !update_needs_full(&state);
             {
                 let mut update = state.update.lock().map_err(|_| "更新状态损坏".to_string())?;
                 update.activity = ACTIVITY_READY.into();
@@ -794,26 +928,30 @@ pub async fn download_release(app: AppHandle) -> Result<(), String> {
                 update.downloaded = size;
                 update.total = size;
                 update.downloaded_path = dest.to_string_lossy().to_string();
-                update.apply_after = apply_after;
+                update.download_path = dest.to_string_lossy().to_string();
+                update.download_source = used_source.clone();
+                update.downloaded_sha = computed.clone();
+                update.apply_after = if auto_apply_ok { apply_after } else { 0 };
                 update.needs_shader_rebuild = release.cache_label.eq_ignore_ascii_case("FULL");
-                update.message = if expected.is_empty() {
-                    "下载完成，但发布说明里缺少 SHA-256，无法自动替换。".into()
+                update.message = if !computed.is_empty() {
+                    format!("下载完成（未提供校验值，实际 SHA-256：{computed}）")
                 } else {
-                    "已下载并通过大小校验，等待应用。".into()
+                    "下载完成并通过校验，等待应用。".into()
                 };
             }
             crate::logs::log_line(
                 crate::install::resolve(&config).as_deref(),
                 &format!(
-                    "update: downloaded {} for {} ({size} bytes, sha {})",
+                    "update: downloaded {} from {} for {} ({size} bytes, sha {})",
                     asset.name,
+                    if used_source.is_empty() { "?" } else { used_source.as_str() },
                     release.version,
-                    if expected.is_empty() { "missing" } else { "expected" }
+                    if expected.is_empty() { "computed" } else { "expected" }
                 ),
             );
             persist(&app);
             emit(&app);
-            if config.update.auto_apply && !config.update.apply_on_launch_only {
+            if auto_apply_ok {
                 let handle = app.clone();
                 let version = release.version.clone();
                 let delay = config.update.apply_delay_minutes.max(0) as u64 * 60;
@@ -828,6 +966,7 @@ pub async fn download_release(app: AppHandle) -> Result<(), String> {
             update.activity = if cancelled { ACTIVITY_IDLE } else { ACTIVITY_FAILED }.into();
             update.error = error.clone();
             update.message = error.clone();
+            // Keep the partial file on failure so it can be inspected by hand.
             drop(update);
             emit(&app);
             crate::logs::log_line(
@@ -839,6 +978,15 @@ pub async fn download_release(app: AppHandle) -> Result<(), String> {
     }
 }
 
+/// True when the pending update crosses lines and therefore needs a FULL install.
+fn update_needs_full(state: &tauri::State<'_, AppState>) -> bool {
+    state
+        .update
+        .lock()
+        .map(|update| update.needs_full || update.line_change)
+        .unwrap_or(true)
+}
+
 /// Sleeps for the apply delay, then applies if that version is still pending.
 fn arm_apply_timer(app: AppHandle, version: String, delay: u64) {
     tauri::async_runtime::spawn(async move {
@@ -848,6 +996,15 @@ fn arm_apply_timer(app: AppHandle, version: String, delay: u64) {
         let state = app.state::<AppState>();
         let config = state.snapshot();
         if config.update.apply_on_launch_only || !config.update.auto_apply {
+            return;
+        }
+        // Crossing lines always waits for an explicit click, never a timer.
+        if state
+            .update
+            .lock()
+            .map(|update| update.needs_full || update.line_change)
+            .unwrap_or(true)
+        {
             return;
         }
         let still_pending = state
@@ -941,6 +1098,7 @@ pub async fn apply_now(app: AppHandle, manual: bool) -> Result<apply::ApplyOutco
     };
     let install_for_task = install.clone();
     let archive_path = PathBuf::from(&archive);
+    let archive_for_cleanup = archive_path.clone();
     let version_for_task = version.clone();
     let expected_for_task = expected.clone();
     let keep = config.update.backup_keep.max(1);
@@ -1022,6 +1180,23 @@ pub async fn apply_now(app: AppHandle, manual: bool) -> Result<apply::ApplyOutco
             );
             for warning in &outcome.warnings {
                 crate::logs::log_line(Some(&install), &format!("update: warning: {warning}"));
+            }
+            // The archive has done its job; a failed apply keeps it instead.
+            match std::fs::remove_file(&archive_for_cleanup) {
+                Ok(()) => crate::logs::log_line(
+                    Some(&install),
+                    &format!("update: removed package {}", archive_for_cleanup.display()),
+                ),
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    crate::logs::log_line(
+                        Some(&install),
+                        &format!(
+                            "update: could not remove {}: {error}",
+                            archive_for_cleanup.display()
+                        ),
+                    );
+                }
+                Err(_) => {}
             }
             Ok(outcome)
         }

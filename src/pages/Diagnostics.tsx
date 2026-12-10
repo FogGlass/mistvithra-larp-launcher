@@ -77,6 +77,7 @@ export function Diagnostics() {
   const [customInterval, setCustomInterval] = useState(String(data.config.update.customIntervalMinutes));
   const [calibrateOpen, setCalibrateOpen] = useState(false);
   const [lineChangeAsk, setLineChangeAsk] = useState(false);
+  const [downloadDirDraft, setDownloadDirDraft] = useState(data.config.downloadDir);
   const [sourceDraft, setSourceDraft] = useState(data.config.sources);
   const [patternDraft, setPatternDraft] = useState(data.config.assetPatterns);
   const [keywordDraft, setKeywordDraft] = useState(data.config.lineKeywords);
@@ -263,11 +264,15 @@ export function Diagnostics() {
         <div className="muted small">
           {t("update.line")}：{update.line ? lineLabel(update.line) : t("update.lineUnsupported")}
           {update.lineManual ? `（${t("update.lineManual")}）` : ""}
-          {update.source ? ` · ${t("update.fromSource", { source: update.source })}` : ""}
+          {update.latestSources.length > 1
+            ? ` · ${t("update.mirrorHas", { sources: update.latestSources.join("、") })}`
+            : update.latestSources.length === 1
+              ? ` · ${t("update.fromSource", { source: update.latestSources[0] })}`
+              : ""}
         </div>
 
         {update.isPrerelease ? <Badge tone="warn">{t("update.betaBadge")}</Badge> : null}
-        {update.lineChange ? <Note tone="warn">{t("update.lineChange")}</Note> : null}
+        {update.needsFull ? <Note tone="warn">{t("update.lineChange")}</Note> : null}
         {update.lineUnknown ? <Note tone="info">{t("update.lineUnknown")}</Note> : null}
 
         {update.assetIssue === "many" ? (
@@ -323,6 +328,37 @@ export function Diagnostics() {
           </div>
         ) : null}
 
+        {update.shaMissing && !update.shaSkipped ? (
+          <Note tone="warn">
+            {t("update.shaMissingHint")}
+            <Button
+              size="sm"
+              variant="danger"
+              onClick={() =>
+                run("skip-sha", async () => {
+                  const next = await api.consentUnverifiedDownload(true);
+                  setData(next);
+                })
+              }
+            >
+              {t("update.skipSha")}
+            </Button>
+          </Note>
+        ) : null}
+        {update.shaSkipped && update.downloadedSha ? (
+          <div className="muted small mono">
+            {t("update.computedSha", { sha: update.downloadedSha })}
+          </div>
+        ) : null}
+        {update.downloadPath ? (
+          <div className="button-row">
+            <span className="muted small mono">{update.downloadPath}</span>
+            <Button size="sm" variant="ghost" onClick={() => api.openDownloadDir()}>
+              {t("update.openDownloadDir")}
+            </Button>
+          </div>
+        ) : null}
+
         {update.pending ? (
           <Note tone="info">
             {update.applyAfter > 0
@@ -374,14 +410,45 @@ export function Diagnostics() {
               {t("update.download")}
             </Button>
           ) : null}
-          {update.pending ? (
+          {update.shaMissing && !update.shaSkipped ? (
+          <Note tone="warn">
+            {t("update.shaMissingHint")}
+            <Button
+              size="sm"
+              variant="danger"
+              onClick={() =>
+                run("skip-sha", async () => {
+                  const next = await api.consentUnverifiedDownload(true);
+                  setData(next);
+                })
+              }
+            >
+              {t("update.skipSha")}
+            </Button>
+          </Note>
+        ) : null}
+        {update.shaSkipped && update.downloadedSha ? (
+          <div className="muted small mono">
+            {t("update.computedSha", { sha: update.downloadedSha })}
+          </div>
+        ) : null}
+        {update.downloadPath ? (
+          <div className="button-row">
+            <span className="muted small mono">{update.downloadPath}</span>
+            <Button size="sm" variant="ghost" onClick={() => api.openDownloadDir()}>
+              {t("update.openDownloadDir")}
+            </Button>
+          </div>
+        ) : null}
+
+        {update.pending ? (
             <Button
               variant="primary"
               disabled={busy === "apply"}
               onClick={async () => {
                 // Crossing lines means a different shader translator: offer to
                 // drop the old cache in the same step instead of after a stutter.
-                if (update.lineChange || update.lineUnknown) {
+                if (update.needsFull) {
                   setLineChangeAsk(true);
                   return;
                 }
@@ -536,6 +603,60 @@ export function Diagnostics() {
               </Button>
             </div>
           </div>
+
+          <Row label={t("update.downloadDir")} description={t("update.downloadDirHint")}>
+            <div className="button-row">
+              <input
+                className="input"
+                value={downloadDirDraft}
+                placeholder={t("update.downloadDirDefault")}
+                aria-label={t("update.downloadDir")}
+                onChange={(event) => setDownloadDirDraft(event.target.value)}
+                onBlur={() =>
+                  run("download-dir", async () => {
+                    const next = await api.saveConfig({
+                      ...config,
+                      downloadDir: downloadDirDraft.trim(),
+                    });
+                    setData(next);
+                  })
+                }
+              />
+              <Button size="sm" variant="ghost" onClick={() => api.openDownloadDir()}>
+                {t("update.openDownloadDir")}
+              </Button>
+            </div>
+          </Row>
+
+          <Row label={t("update.preferredSource")} description={t("update.preferredSourceHint")}>
+            <select
+              className="select"
+              aria-label={t("update.preferredSource")}
+              value={config.sourcePriority[0] ?? ""}
+              onChange={(event) => {
+                const first = event.target.value;
+                const rest = config.sources
+                  .filter((source) => source.enabled && source.id !== first)
+                  .map((source) => source.id);
+                run("priority", async () => {
+                  const next = await api.saveConfig({
+                    ...config,
+                    sourcePriority: first ? [first, ...rest] : [],
+                  });
+                  setData(next);
+                });
+              }}
+            >
+              <option value="">{t("update.sourceOrderDefault")}</option>
+              {config.sources
+                .filter((source) => source.enabled)
+                .map((source) => (
+                  <option key={source.id} value={source.id}>
+                    {source.name}
+                  </option>
+                ))}
+            </select>
+          </Row>
 
           {update.sourceErrors.length > 0 ? (
             <Note tone="warn">

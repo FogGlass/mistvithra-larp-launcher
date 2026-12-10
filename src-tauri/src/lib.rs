@@ -88,6 +88,8 @@ pub fn run() {
             commands::set_appearance,
             commands::set_language,
             commands::set_route,
+            commands::consent_unverified_download,
+            commands::open_download_dir,
             commands::set_sources,
             commands::set_prerelease,
             commands::set_update_rules,

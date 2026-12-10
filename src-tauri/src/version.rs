@@ -26,6 +26,7 @@ use std::path::Path;
 
 pub const SOURCE_VERSION_INFO: &str = "version-info";
 pub const SOURCE_MANIFEST: &str = "manifest";
+pub const SOURCE_PLAYLOG: &str = "playlog";
 pub const SOURCE_RECORD: &str = "record";
 pub const SOURCE_CLI: &str = "cli";
 pub const SOURCE_CONFIG: &str = "config";
@@ -161,6 +162,15 @@ pub struct Installed {
 
 
 /// SHA-256 of `bin\larp.exe`, empty when the file is missing.
+/// SHA-256 of an arbitrary file, lowercase hex; empty on failure.
+pub fn file_hash(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(path).ok()?;
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    Some(format!("{:x}", hasher.finalize()))
+}
+
 pub fn exe_hash(install: &Path) -> String {
     let exe = install.join("bin").join("larp.exe");
     if !exe.is_file() {
@@ -194,6 +204,30 @@ fn cli_version(install: &Path) -> Option<String> {
 
 /// Reads the installed version, and reports whether the executable was replaced
 /// outside the launcher.
+/// Version reported by the game's own log line, e.g. `LarpCity build v1.2.4`.
+///
+/// Only builds from v1.2.4 on write it, so this adds to the other sources rather
+/// than replacing them.
+pub fn playlog_version(install: &Path) -> Option<String> {
+    let path = install.join("logs").join("play.log");
+    let text = crate::sys::read_text(&path);
+    for line in text.lines().rev() {
+        let lower = line.to_ascii_lowercase();
+        if !lower.contains("larpcity") || !lower.contains("build") {
+            continue;
+        }
+        for token in line.split_whitespace() {
+            let candidate = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.');
+            if let Some(version) = candidate.strip_prefix(['v', 'V']) {
+                if SemVer::parse(version).is_some() {
+                    return Some(version.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn detect(
     install: &Path,
     records: &BTreeMap<String, String>,
@@ -211,8 +245,12 @@ pub fn detect(
             compare(known, &manifest).is_some_and(|order| order == Ordering::Equal)
         });
 
+    let playlog = playlog_version(install).unwrap_or_default();
     let (version, source) = if SemVer::parse(&version_info).is_some() {
         (version_info, SOURCE_VERSION_INFO)
+    } else if SemVer::parse(&playlog).is_some() {
+        // `logs\play.log` carries a build line from v1.2.4 on.
+        (playlog, SOURCE_PLAYLOG)
     } else if SemVer::parse(&manifest).is_some() {
         (manifest, SOURCE_MANIFEST)
     } else if let Some(known) = recorded.clone() {

@@ -48,6 +48,25 @@ pub fn update_state_path() -> PathBuf {
     app_dir().join("update-state.json")
 }
 
+/// Fallback download folder: next to the launcher, which the user can move.
+pub fn default_download_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .map(|dir| dir.join("downloads"))
+        .unwrap_or_else(|| app_dir().join("downloads"))
+}
+
+/// Where archives are downloaded, honouring the configured folder.
+pub fn download_dir(config: &Config) -> PathBuf {
+    let custom = config.download_dir.trim();
+    if custom.is_empty() {
+        default_download_dir()
+    } else {
+        PathBuf::from(custom)
+    }
+}
+
 pub fn scratch_dir() -> PathBuf {
     app_dir().join("downloads")
 }

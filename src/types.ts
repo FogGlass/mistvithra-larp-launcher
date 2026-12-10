@@ -71,6 +71,10 @@ export interface Config {
   lineKeywords: Record<string, string[]>;
   /** Line id -> asset regex; evaluated arc, amd, nv (exclusive). */
   assetPatterns: Record<string, string>;
+  /** Where archives are downloaded; empty means `<launcher folder>/downloads`. */
+  downloadDir: string;
+  /** Source ids in download order. */
+  sourcePriority: string[];
   /** Line the installed runtime came from. */
   installedLine: string;
   /** `stable` or `beta`. */
@@ -290,8 +294,8 @@ export interface UpdateState {
   line: string;
   /** The line came from the settings instead of DXGI. */
   lineManual: boolean;
-  /** Source the newest release came from. */
-  source: string;
+  /** Names of the sources that carry the newest release (mirrors). */
+  latestSources: string[];
   /** Sources that failed during the last check. */
   sourceErrors: SourceErrorView[];
   /** The chosen release is a prerelease. */
@@ -304,8 +308,20 @@ export interface UpdateState {
   chosenAsset: ReleaseAsset | null;
   /** Installed line differs from the target line: FULL package required. */
   lineChange: boolean;
-  /** No line marker yet: FULL is used because the line cannot be confirmed. */
+  /** No line marker yet: the line is unknown, not a line change. */
   lineUnknown: boolean;
+  /** A known line change: FULL package + explicit confirmation. */
+  needsFull: boolean;
+  /** No source published a hash for the chosen file. */
+  shaMissing: boolean;
+  /** The user accepted an unverified download. */
+  shaSkipped: boolean;
+  /** SHA-256 computed after downloading (when nothing was published). */
+  downloadedSha: string;
+  /** Full path of the archive on disk. */
+  downloadPath: string;
+  /** Source id actually used for the download. */
+  downloadSource: string;
   channel: string;
   prereleaseChannel: boolean;
   installPresent: boolean;

@@ -1374,6 +1374,38 @@ pub fn set_language(app: AppHandle, state: State<'_, AppState>, language: String
 }
 
 
+/// Accepts downloading a file whose release notes carry no SHA-256.
+#[tauri::command]
+pub fn consent_unverified_download(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    accepted: bool,
+) -> Result<Bootstrap, String> {
+    {
+        let mut update = state.update.lock().map_err(|_| "更新状态损坏".to_string())?;
+        update.sha_skipped = accepted;
+        update.message = if accepted {
+            "已确认跳过校验，下载完成后会显示实际 SHA-256。".into()
+        } else {
+            String::new()
+        };
+    }
+    emit_bootstrap(&app);
+    Ok(bootstrap_payload(&app, &state))
+}
+
+/// Opens the folder archives are downloaded into.
+#[tauri::command]
+pub fn open_download_dir(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let config = state.snapshot();
+    let dir = crate::paths::download_dir(&config);
+    let _ = std::fs::create_dir_all(&dir);
+    app.opener()
+        .open_path(dir.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|error| format!("无法打开下载目录：{error}"))
+}
+
 /// Sets the install line: `auto`, `nv`, `amd` or `arc`.
 #[tauri::command]
 pub fn set_route(

@@ -1,5 +1,10 @@
 //! Release listing across every enabled source.
 //!
+//! The sources are *mirrors* of the same upstream project: the same tag and the
+//! same asset names describe one release, no matter which mirror answered. That
+//! is why listing merges replicas instead of treating each source as a separate
+//! publisher - a source only decides where information and files are fetched.
+//!
 //! Both source kinds return the same fields (GitHub REST v3 and Forgejo's
 //! Gitea-compatible API), so one parser serves both. Requests run concurrently
 //! with a per-source timeout: one dead mirror must not hide the others.
@@ -7,6 +12,7 @@
 use super::{ReleaseAsset, ReleaseInfo};
 use crate::config::UpdateSource;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 const PER_SOURCE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -19,9 +25,11 @@ pub struct SourceError {
 
 #[derive(Clone, Debug, Default)]
 pub struct Collected {
-    /// Releases paired with the id of the source they came from.
-    pub releases: Vec<(ReleaseInfo, String)>,
+    /// Merged releases; each one lists every source that carries it.
+    pub releases: Vec<ReleaseInfo>,
     pub errors: Vec<SourceError>,
+    /// Assets whose size differs between mirrors; must not be downloaded blindly.
+    pub conflicts: Vec<String>,
     /// Sources that answered, successfully or not.
     pub attempted: usize,
     pub rate_remaining: i64,
@@ -101,10 +109,7 @@ pub async fn collect(client: &reqwest::Client, sources: &[UpdateSource]) -> Coll
             let url = list_url(&source);
             let response = tokio::time::timeout(
                 PER_SOURCE_TIMEOUT,
-                client
-                    .get(&url)
-                    .header("Accept", "application/json")
-                    .send(),
+                client.get(&url).header("Accept", "application/json").send(),
             )
             .await;
             (source, url, response)
@@ -112,6 +117,7 @@ pub async fn collect(client: &reqwest::Client, sources: &[UpdateSource]) -> Coll
     });
     let outcomes = futures_util::future::join_all(requests).await;
 
+    let mut merged: Vec<ReleaseInfo> = Vec::new();
     for (source, url, outcome) in outcomes {
         let response = match outcome {
             Err(_) => {
@@ -165,9 +171,9 @@ pub async fn collect(client: &reqwest::Client, sources: &[UpdateSource]) -> Coll
         match response.json::<Vec<RawRelease>>().await {
             Ok(list) => {
                 for raw in list {
-                    result
-                        .releases
-                        .push((parse_release(raw), source.id.clone()));
+                    let mut release = parse_release(raw, &source.id);
+                    release.sources = vec![source.id.clone()];
+                    merge_release(&mut merged, release, &mut result.conflicts);
                 }
             }
             Err(error) => result.errors.push(SourceError {
@@ -176,11 +182,61 @@ pub async fn collect(client: &reqwest::Client, sources: &[UpdateSource]) -> Coll
             }),
         }
     }
+    result.releases = merged;
     result
 }
 
+/// Merge one mirror's view of a release into the list, deduplicating by tag.
+fn merge_release(list: &mut Vec<ReleaseInfo>, incoming: ReleaseInfo, conflicts: &mut Vec<String>) {
+    let key = incoming.tag.to_ascii_lowercase();
+    let Some(existing) = list.iter_mut().find(|item| item.tag.to_ascii_lowercase() == key) else {
+        list.push(incoming);
+        return;
+    };
+    for source in incoming.sources {
+        if !existing.sources.contains(&source) {
+            existing.sources.push(source);
+        }
+    }
+    for asset in incoming.assets {
+        match existing.assets.iter_mut().find(|item| item.name == asset.name) {
+            Some(known) => {
+                if let Some(url) = asset.mirrors.values().next() {
+                    if !url.is_empty() {
+                        known.mirrors.extend(asset.mirrors.clone());
+                    }
+                }
+                // Mirrors must be identical; a size mismatch is a real anomaly.
+                if known.size > 0 && asset.size > 0 && known.size != asset.size {
+                    conflicts.push(format!(
+                        "{}：{} 与 {} 字节不一致",
+                        asset.name, known.size, asset.size
+                    ));
+                } else if known.size == 0 {
+                    known.size = asset.size;
+                }
+            }
+            None => existing.assets.push(asset),
+        }
+    }
+    for (name, hash) in incoming.sha_map {
+        existing.sha_map.entry(name).or_insert(hash);
+    }
+    if existing.published_at.is_empty() {
+        existing.published_at = incoming.published_at;
+    }
+    if existing.notes.is_empty() {
+        existing.notes = incoming.notes;
+        existing.cache_label = incoming.cache_label;
+        existing.notes_truncated = incoming.notes_truncated;
+    }
+    if existing.html_url.is_empty() {
+        existing.html_url = incoming.html_url;
+    }
+}
+
 /// Turn one API object into the launcher's release model.
-fn parse_release(raw: RawRelease) -> ReleaseInfo {
+fn parse_release(raw: RawRelease, source_id: &str) -> ReleaseInfo {
     let tag = raw.tag_name.trim().to_string();
     let version = crate::version::normalize(&tag);
     let notes = raw.body.unwrap_or_default();
@@ -191,31 +247,37 @@ fn parse_release(raw: RawRelease) -> ReleaseInfo {
         sha_map: sha_map(&notes),
         notes_truncated: notes.chars().count() > 4000,
         notes,
-        published_at: raw
-            .published_at
-            .or(raw.created_at)
-            .unwrap_or_default(),
+        published_at: raw.published_at.or(raw.created_at).unwrap_or_default(),
         prerelease: raw.prerelease,
         draft: raw.draft,
-        assets: raw.assets.into_iter().map(parse_asset).collect(),
+        assets: raw
+            .assets
+            .into_iter()
+            .map(|asset| parse_asset(asset, source_id))
+            .collect(),
         tag,
         version,
         channel: String::new(),
-        source: String::new(),
+        sources: Vec::new(),
     }
 }
 
-fn parse_asset(raw: RawAsset) -> ReleaseAsset {
+fn parse_asset(raw: RawAsset, source_id: &str) -> ReleaseAsset {
     let name = raw.name.trim().to_string();
     let url = raw
         .browser_download_url
         .or(raw.download_url)
         .unwrap_or_default();
+    let mut mirrors = BTreeMap::new();
+    if !url.is_empty() {
+        mirrors.insert(source_id.to_string(), url.clone());
+    }
     ReleaseAsset {
         kind: asset_kind(&name),
         name,
         url,
         size: raw.size,
+        mirrors,
     }
 }
 
@@ -245,8 +307,8 @@ pub fn cache_label(notes: &str) -> String {
 }
 
 /// `sha256: <64 hex>` pairs mentioned in the notes, keyed by file name.
-pub fn sha_map(notes: &str) -> std::collections::BTreeMap<String, String> {
-    let mut map = std::collections::BTreeMap::new();
+pub fn sha_map(notes: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
     let mut pending_file: Option<String> = None;
     for line in notes.lines() {
         let trimmed = line.trim();
@@ -278,7 +340,28 @@ pub fn sha_map(notes: &str) -> std::collections::BTreeMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::UpdateSource;
+
+    fn release(tag: &str, source: &str, assets: &[(&str, u64)], notes: &str) -> ReleaseInfo {
+        ReleaseInfo {
+            tag: tag.into(),
+            version: crate::version::normalize(tag),
+            published_at: "2026-01-01T00:00:00Z".into(),
+            notes: notes.into(),
+            sha_map: sha_map(notes),
+            sources: vec![source.into()],
+            assets: assets
+                .iter()
+                .map(|(name, size)| ReleaseAsset {
+                    name: (*name).into(),
+                    url: format!("https://{source}/{name}"),
+                    size: *size,
+                    kind: asset_kind(name),
+                    mirrors: BTreeMap::from([(source.to_string(), format!("https://{source}/{name}"))]),
+                })
+                .collect(),
+            ..ReleaseInfo::default()
+        }
+    }
 
     #[test]
     fn builds_the_right_list_url_for_both_kinds() {
@@ -300,6 +383,53 @@ mod tests {
         );
     }
 
+    /// The two mirrors describe the same release: one entry, both sources listed.
+    #[test]
+    fn mirrors_merge_into_one_release() {
+        let mut list = Vec::new();
+        let mut conflicts = Vec::new();
+        merge_release(
+            &mut list,
+            release("v1.2.4", "github", &[("larp-v1.2.4-windows-FULL.zip", 10)], ""),
+            &mut conflicts,
+        );
+        merge_release(
+            &mut list,
+            release(
+                "v1.2.4",
+                "gtahub",
+                &[("larp-v1.2.4-windows-FULL.zip", 10)],
+                "larp-v1.2.4-windows-FULL.zip\nsha256: \
+                 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            ),
+            &mut conflicts,
+        );
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].assets.len(), 1);
+        assert_eq!(list[0].sources, vec!["github", "gtahub"]);
+        // The hash came from the mirror that published it.
+        assert!(list[0].sha_map.contains_key("larp-v1.2.4-windows-FULL.zip"));
+        assert!(conflicts.is_empty());
+    }
+
+    #[test]
+    fn a_size_mismatch_between_mirrors_is_reported() {
+        let mut list = Vec::new();
+        let mut conflicts = Vec::new();
+        merge_release(
+            &mut list,
+            release("v1.2.4", "github", &[("a.zip", 10)], ""),
+            &mut conflicts,
+        );
+        merge_release(
+            &mut list,
+            release("v1.2.4", "gtahub", &[("a.zip", 12)], ""),
+            &mut conflicts,
+        );
+        assert_eq!(conflicts.len(), 1);
+        assert!(conflicts[0].contains("a.zip"));
+    }
+
     #[test]
     fn parses_the_shared_schema() {
         let raw: RawRelease = serde_json::from_str(
@@ -316,7 +446,7 @@ mod tests {
             }"#,
         )
         .expect("parse");
-        let release = parse_release(raw);
+        let release = parse_release(raw, "github");
         assert_eq!(release.version, "1.2.4");
         assert_eq!(release.assets.len(), 2);
         assert_eq!(release.assets[0].kind, "full");
@@ -334,7 +464,7 @@ mod tests {
     #[test]
     fn reads_cache_labels_and_hashes_from_notes() {
         let notes = "Cache: FULL\nlarp-v1.2.3-windows-UPDATE.zip\nsha256: \
-                    0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+                     0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
         assert_eq!(cache_label(notes), "FULL");
         let map = sha_map(notes);
         assert_eq!(

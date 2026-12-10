@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_GAME_DIR: &str = r"D:\Grand Theft Auto VI";
 pub const DEFAULT_GAME_ID: &str = "7952987A";
 pub const DEFAULT_VERSION: &str = "v1.1.12";
@@ -116,8 +116,8 @@ impl Default for UpdatePrefs {
             interval_minutes: 30,
             custom_interval_minutes: 30,
             check_on_startup: true,
-            auto_download: true,
-            auto_apply: true,
+            auto_download: false,
+            auto_apply: false,
             apply_delay_minutes: 10,
             apply_on_launch_only: false,
             backup_keep: 5,
@@ -222,6 +222,10 @@ pub struct Config {
     /// One regex per line; a name belongs to the first line that matches
     /// (arc -> amd -> nv, most specific first), so NV needs no lookahead.
     pub asset_patterns: BTreeMap<String, String>,
+    /// Where archives are downloaded; empty means `<launcher folder>\downloads`.
+    pub download_dir: String,
+    /// Source ids in download order; empty means the order of `sources`.
+    pub source_priority: Vec<String>,
     /// Line the installed runtime came from, recorded after every apply.
     pub installed_line: String,
     /// `stable` or `beta`; the channel the installed runtime came from.
@@ -266,6 +270,8 @@ impl Default for Config {
             include_prerelease: false,
             line_keywords: default_line_keywords(),
             asset_patterns: default_asset_patterns(),
+            download_dir: String::new(),
+            source_priority: Vec::new(),
             installed_line: String::new(),
             installed_channel: String::new(),
             installed_version: DEFAULT_VERSION.into(),

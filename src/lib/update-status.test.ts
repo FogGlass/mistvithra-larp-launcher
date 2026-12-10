@@ -62,8 +62,8 @@ describe("update status text", () => {
 
   it("an empty installed version is unknown, never up to date", () => {
     const state: StatusInput = { ...base, relation: "unknown", latestVersion: "1.2.2" };
-    expect(text(state)).toBe("版本未知");
-    expect(text(state, "en-US")).toBe("Version unknown");
+    expect(text(state)).toBe("未验证（读不到实际版本）");
+    expect(text(state, "en-US")).toBe("Unverified (version unreadable)");
   });
 
   it("never checked yet is not the same as an unknown version", () => {

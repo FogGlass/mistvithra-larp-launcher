@@ -75,6 +75,9 @@ export const api = {
   setUpdateRules: (lineKeywords: Record<string, string[]>, assetPatterns: Record<string, string>) =>
     invoke<Bootstrap>("set_update_rules", { lineKeywords, assetPatterns }),
   selectAsset: (name: string) => invoke<Bootstrap>("select_asset", { name }),
+  consentUnverifiedDownload: (accepted: boolean) =>
+    invoke<Bootstrap>("consent_unverified_download", { accepted }),
+  openDownloadDir: () => invoke<void>("open_download_dir"),
 };
 
 /** Turns an unknown rejection into a readable sentence. */

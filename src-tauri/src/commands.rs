@@ -277,19 +277,16 @@ fn record_early_exit(app: &AppHandle, record: RunRecord) {
     let _ = state.save_config();
 }
 
-fn apply_channel_detection(config: &mut Config, hardware: &HardwareInfo) {
-    if config.channel_pinned {
-        return;
+/// The line the launcher should install for, honouring a manual override.
+///
+/// `auto` asks DXGI which adapter will render the game; a manual choice wins so
+/// a user can pick a line the launcher cannot detect (e.g. an unsupported GPU).
+pub fn effective_line(config: &Config) -> String {
+    let route = config.route.trim().to_ascii_lowercase();
+    if route == "nv" || route == "amd" || route == "arc" {
+        return route;
     }
-    let vendor = hardware
-        .primary
-        .as_ref()
-        .map(|gpu| gpu.vendor.clone())
-        .unwrap_or_default();
-    config.channel = match vendor.as_str() {
-        "amd" => crate::config::Channel::Amd,
-        _ => crate::config::Channel::Nvidia,
-    };
+    crate::gpu::detect_line().unwrap_or_default().to_string()
 }
 
 /// Merges an exit code left behind by the detached watcher.
@@ -334,7 +331,6 @@ pub fn bootstrap(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap
     updater::sync_identity(&app);
     {
         let mut config = state.config.lock().map_err(|_| "配置状态损坏".to_string())?;
-        let hardware = state.hardware.lock().map(|g| g.clone()).unwrap_or_default();
         let mut dirty = false;
         if consume_pending_exit(&mut config) {
             dirty = true;
@@ -344,11 +340,6 @@ pub fn bootstrap(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap
                 config.install_dir = dir.to_string_lossy().to_string();
                 dirty = true;
             }
-        }
-        let before = config.channel;
-        apply_channel_detection(&mut config, &hardware);
-        if before != config.channel {
-            dirty = true;
         }
         if dirty {
             drop(config);
@@ -1383,24 +1374,142 @@ pub fn set_language(app: AppHandle, state: State<'_, AppState>, language: String
 }
 
 
+/// Sets the install line: `auto`, `nv`, `amd` or `arc`.
 #[tauri::command]
-pub fn set_channel(
+pub fn set_route(
     app: AppHandle,
     state: State<'_, AppState>,
-    channel: String,
-    pinned: bool,
+    route: String,
 ) -> Result<Bootstrap, String> {
+    let normalized = match route.trim().to_ascii_lowercase().as_str() {
+        "nv" | "amd" | "arc" => route.trim().to_ascii_lowercase(),
+        _ => "auto".to_string(),
+    };
     {
         let mut config = state.config.lock().map_err(|_| "配置状态损坏".to_string())?;
-        config.channel = if channel == "amd" {
-            crate::config::Channel::Amd
-        } else {
-            crate::config::Channel::Nvidia
-        };
-        config.channel_pinned = pinned;
+        config.route = normalized.clone();
     }
     state.save_config()?;
     state.bump_settings();
+    // Re-select the release for the new line instead of leaving a stale one.
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = crate::updater::check(handle).await;
+    });
+    emit_bootstrap(&app);
+    Ok(bootstrap_payload(&app, &state))
+}
+
+/// Turns prerelease candidates on or off, then re-checks.
+#[tauri::command]
+pub fn set_prerelease(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<Bootstrap, String> {
+    {
+        let mut config = state.config.lock().map_err(|_| "配置状态损坏".to_string())?;
+        config.include_prerelease = enabled;
+    }
+    state.save_config()?;
+    state.bump_settings();
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = crate::updater::check(handle).await;
+    });
+    emit_bootstrap(&app);
+    Ok(bootstrap_payload(&app, &state))
+}
+
+/// Replaces the source list, then re-checks against it.
+#[tauri::command]
+pub fn set_sources(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    sources: Vec<crate::config::UpdateSource>,
+) -> Result<Bootstrap, String> {
+    if sources.iter().all(|source| !source.enabled) {
+        return Err("至少要启用一个更新源。".into());
+    }
+    {
+        let mut config = state.config.lock().map_err(|_| "配置状态损坏".to_string())?;
+        config.sources = sources
+            .into_iter()
+            .map(|mut source| {
+                source.base = source.base.trim().trim_end_matches('/').to_string();
+                source.kind = if source.kind == "forgejo" {
+                    "forgejo".into()
+                } else {
+                    "github".into()
+                };
+                source
+            })
+            .collect();
+    }
+    state.save_config()?;
+    state.bump_settings();
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = crate::updater::check(handle).await;
+    });
+    emit_bootstrap(&app);
+    Ok(bootstrap_payload(&app, &state))
+}
+
+/// Replaces the line keywords and per-line asset regexes.
+#[tauri::command]
+pub fn set_update_rules(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    line_keywords: std::collections::BTreeMap<String, Vec<String>>,
+    asset_patterns: std::collections::BTreeMap<String, String>,
+) -> Result<Bootstrap, String> {
+    // Reject a broken regex instead of silently matching nothing forever.
+    for (line, pattern) in &asset_patterns {
+        regex::Regex::new(pattern)
+            .map_err(|error| format!("{line} 的匹配规则无法解析：{error}"))?;
+    }
+    {
+        let mut config = state.config.lock().map_err(|_| "配置状态损坏".to_string())?;
+        config.line_keywords = line_keywords;
+        config.asset_patterns = asset_patterns;
+    }
+    state.save_config()?;
+    state.bump_settings();
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = crate::updater::check(handle).await;
+    });
+    emit_bootstrap(&app);
+    Ok(bootstrap_payload(&app, &state))
+}
+
+/// Picks one of the ambiguous assets listed by the last check.
+#[tauri::command]
+pub fn select_asset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Bootstrap, String> {
+    {
+        let mut update = state.update.lock().map_err(|_| "更新状态损坏".to_string())?;
+        let Some(asset) = update
+            .asset_candidates
+            .iter()
+            .find(|asset| asset.name == name)
+            .cloned()
+        else {
+            return Err("该文件不在候选列表里。".into());
+        };
+        let release = update.release.clone().ok_or("还没有选定的发布。")?;
+        let line = update.line.clone();
+        update.expected_sha = super::updater::sha_for_release_asset(&release, &asset, &line);
+        update.asset_name = asset.name.clone();
+        update.chosen_asset = Some(asset);
+        update.asset_issue.clear();
+        update.asset_candidates.clear();
+        update.message.clear();
+    }
     emit_bootstrap(&app);
     Ok(bootstrap_payload(&app, &state))
 }

@@ -27,25 +27,50 @@ impl Default for Appearance {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "lowercase")]
-pub enum Channel {
-    Nvidia,
-    Amd,
+/// One place releases can be read from. Persisted so users can edit or disable it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpdateSource {
+    pub id: String,
+    pub name: String,
+    /// `github` (REST v3) or `forgejo` (Gitea-compatible API).
+    pub kind: String,
+    /// API base, e.g. `https://api.github.com` or `https://git.gtahub.st`.
+    pub base: String,
+    pub owner: String,
+    pub repo: String,
+    pub enabled: bool,
 }
 
-impl Default for Channel {
+impl Default for UpdateSource {
     fn default() -> Self {
-        Self::Nvidia
+        Self {
+            id: "github".into(),
+            name: "GitHub".into(),
+            kind: "github".into(),
+            base: "https://api.github.com".into(),
+            owner: "larpcity".into(),
+            repo: "larp".into(),
+            enabled: true,
+        }
     }
 }
 
-impl Channel {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Channel::Nvidia => "nvidia",
-            Channel::Amd => "amd",
-        }
+impl UpdateSource {
+    /// Default list: the project's GitHub, plus the GTAHub Forgejo mirror.
+    pub fn defaults() -> Vec<UpdateSource> {
+        vec![
+            UpdateSource::default(),
+            UpdateSource {
+                id: "gtahub".into(),
+                name: "GTAHub".into(),
+                kind: "forgejo".into(),
+                base: "https://git.gtahub.st".into(),
+                owner: "gamingwithhomie69".into(),
+                repo: "larpcity".into(),
+                enabled: true,
+            },
+        ]
     }
 }
 
@@ -108,6 +133,47 @@ impl Default for UpdatePrefs {
     }
 }
 
+/// Known lines. `linux` exists only so upstream Linux builds can be recognised
+/// and ignored; this launcher never installs them.
+pub const LINE_NV: &str = "nv";
+pub const LINE_AMD: &str = "amd";
+pub const LINE_ARC: &str = "arc";
+pub const LINE_LINUX: &str = "linux";
+pub const CHANNEL_STABLE: &str = "stable";
+pub const CHANNEL_BETA: &str = "beta";
+
+pub fn default_line_keywords() -> BTreeMap<String, Vec<String>> {
+    let mut map = BTreeMap::new();
+    map.insert(LINE_NV.into(), vec!["nvidia".to_string(), "nv".to_string()]);
+    map.insert(LINE_AMD.into(), vec!["amd".to_string()]);
+    map.insert(LINE_ARC.into(), vec!["arc".to_string(), "intel".to_string()]);
+    map.insert(LINE_LINUX.into(), vec!["linux".to_string()]);
+    map
+}
+
+/// Matching is exclusive: a name belongs to the first line whose pattern hits,
+/// evaluated most-specific first (arc, then amd, then nv). That is why NV does
+/// not need a negative lookahead - Rust's regex engine has none.
+pub fn default_asset_patterns() -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    map.insert(
+        LINE_ARC.into(),
+        r"(?i)^larp-v.*((arc|intel).*windows|windows.*(arc|intel)).*\.zip$".to_string(),
+    );
+    map.insert(
+        LINE_AMD.into(),
+        r"(?i)^larp-v.*(amd.*windows|windows.*amd).*\.zip$".to_string(),
+    );
+    map.insert(
+        LINE_NV.into(),
+        r"(?i)^larp-v.*windows.*(full|update).*\.zip$".to_string(),
+    );
+    map
+}
+
+/// Order in which the per-line patterns are tried; specific before general.
+pub const PATTERN_ORDER: [&str; 3] = [LINE_ARC, LINE_AMD, LINE_NV];
+
 /// What the launcher remembers about one finished run.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -145,9 +211,21 @@ pub struct Config {
     pub cache_dir: String,
     /// Overrides for the official component folders (`agility`, `dlss`, `fsr`).
     pub component_dirs: BTreeMap<String, String>,
-    pub channel: Channel,
-    /// True once the user picked a channel by hand, which stops auto-detection.
-    pub channel_pinned: bool,
+    /// Where releases come from; every entry is user-editable.
+    pub sources: Vec<UpdateSource>,
+    /// `auto` (detect from the GPU), or a forced line: `nv`, `amd`, `arc`.
+    pub route: String,
+    /// Offer prerelease builds of the current line as well.
+    pub include_prerelease: bool,
+    /// How a release/asset is attributed to a line, per line id.
+    pub line_keywords: BTreeMap<String, Vec<String>>,
+    /// One regex per line; a name belongs to the first line that matches
+    /// (arc -> amd -> nv, most specific first), so NV needs no lookahead.
+    pub asset_patterns: BTreeMap<String, String>,
+    /// Line the installed runtime came from, recorded after every apply.
+    pub installed_line: String,
+    /// `stable` or `beta`; the channel the installed runtime came from.
+    pub installed_channel: String,
     /// Last known release version. Refreshed from `bin\larp.exe` on every start;
     /// only a cache of the detection result, never the source of truth.
     pub installed_version: String,
@@ -183,8 +261,13 @@ impl Default for Config {
             data_dir: String::new(),
             cache_dir: String::new(),
             component_dirs: BTreeMap::new(),
-            channel: Channel::Nvidia,
-            channel_pinned: false,
+            sources: UpdateSource::defaults(),
+            route: "auto".into(),
+            include_prerelease: false,
+            line_keywords: default_line_keywords(),
+            asset_patterns: default_asset_patterns(),
+            installed_line: String::new(),
+            installed_channel: String::new(),
             installed_version: DEFAULT_VERSION.into(),
             exe_records: BTreeMap::new(),
             console_preset: "auto".into(),

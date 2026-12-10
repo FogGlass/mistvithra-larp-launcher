@@ -2078,10 +2078,11 @@ dependencies = [
 
 [[package]]
 name = "larpcity-launcher"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "chrono",
  "futures-util",
+ "regex",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

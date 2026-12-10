@@ -1065,6 +1065,53 @@ textarea {
   margin-top: var(--space-3);
 }
 
+.source-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.source-row {
+  display: grid;
+  grid-template-columns: auto 70px 1fr 110px 110px;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.source-name {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rule-row {
+  display: grid;
+  grid-template-columns: 46px 1fr 1fr;
+  gap: var(--space-2);
+  align-items: center;
+  margin-top: 6px;
+}
+
+.rule-label {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.error-list,
+.asset-list ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.asset-list li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  justify-content: space-between;
+}
+
 .release-list {
   margin: 0;
   padding: 0;

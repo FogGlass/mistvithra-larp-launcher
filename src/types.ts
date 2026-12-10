@@ -3,6 +3,22 @@
 export type Appearance = "auto" | "dark" | "light";
 export type Channel = "nvidia" | "amd";
 
+/** One release source. `kind` picks the API shape. */
+export interface UpdateSource {
+  id: string;
+  name: string;
+  kind: "github" | "forgejo";
+  base: string;
+  owner: string;
+  repo: string;
+  enabled: boolean;
+}
+
+export interface SourceErrorView {
+  source: string;
+  error: string;
+}
+
 export interface UpdatePrefs {
   intervalMinutes: number;
   customIntervalMinutes: number;
@@ -45,8 +61,20 @@ export interface Config {
   dataDir: string;
   cacheDir: string;
   componentDirs: Record<string, string>;
-  channel: Channel;
-  channelPinned: boolean;
+  /** Where releases come from; every entry is editable. */
+  sources: UpdateSource[];
+  /** `auto`, or a forced line: `nv`, `amd`, `arc`. */
+  route: string;
+  /** Offer prereleases of the current line too. */
+  includePrerelease: boolean;
+  /** Line id -> words that attribute a release to it. */
+  lineKeywords: Record<string, string[]>;
+  /** Line id -> asset regex; evaluated arc, amd, nv (exclusive). */
+  assetPatterns: Record<string, string>;
+  /** Line the installed runtime came from. */
+  installedLine: string;
+  /** `stable` or `beta`. */
+  installedChannel: string;
   installedVersion: string;
   /** SHA-256 of bin\larp.exe -> the release version it was known to be. */
   exeRecords: Record<string, string>;
@@ -258,6 +286,26 @@ export interface UpdateState {
   updatedTo: string;
   needsCacheClear: boolean;
   needsShaderRebuild: boolean;
+  /** Effective line: `nv`, `amd`, `arc`, empty when unsupported. */
+  line: string;
+  /** The line came from the settings instead of DXGI. */
+  lineManual: boolean;
+  /** Source the newest release came from. */
+  source: string;
+  /** Sources that failed during the last check. */
+  sourceErrors: SourceErrorView[];
+  /** The chosen release is a prerelease. */
+  isPrerelease: boolean;
+  /** `none` or `many`: no unique archive could be chosen. */
+  assetIssue: string;
+  /** Candidates the user has to choose from. */
+  assetCandidates: ReleaseAsset[];
+  /** Archive selected for download. */
+  chosenAsset: ReleaseAsset | null;
+  /** Installed line differs from the target line: FULL package required. */
+  lineChange: boolean;
+  /** No line marker yet: FULL is used because the line cannot be confirmed. */
+  lineUnknown: boolean;
   channel: string;
   prereleaseChannel: boolean;
   installPresent: boolean;

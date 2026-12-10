@@ -76,7 +76,7 @@ impl SemVer {
         format!("v{}.{}.{}", self.major, self.minor, self.patch)
     }
 
-    fn key(&self) -> (u64, u64, u64) {
+    pub fn key(&self) -> (u64, u64, u64) {
         (self.major, self.minor, self.patch)
     }
 }
@@ -103,6 +103,35 @@ pub fn compare(left: &str, right: &str) -> Option<Ordering> {
 }
 
 /// `newer` / `equal` / `older` / `unknown` for the installed -> latest direction.
+/// `v1.2.3-beta` -> `1.2.3`: the tag as a comparable version string.
+pub fn normalize(tag: &str) -> String {
+    let trimmed = tag.trim();
+    let core = trimmed.trim_start_matches(['v', 'V']);
+    // Only a real version loses its pre-release suffix; a tag like
+    // `nightly-42` is kept verbatim, so the UI still shows what upstream calls it.
+    match core.split(['-', '+']).next() {
+        Some(head) if SemVer::parse(head).is_some() => head.to_string(),
+        _ => trimmed.to_string(),
+    }
+}
+
+/// Numeric ordering key, `(0, 0, 0)` when the text is not a version.
+pub fn sort_key(version: &str) -> (u32, u32, u32) {
+    let normalized = normalize(version);
+    let mut parts = normalized.split('.').map(|part| {
+        part.chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse::<u32>()
+            .unwrap_or(0)
+    });
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
 pub fn relation(installed: &str, latest: &str) -> &'static str {
     if installed.trim().is_empty() || latest.trim().is_empty() {
         return RELATION_UNKNOWN;

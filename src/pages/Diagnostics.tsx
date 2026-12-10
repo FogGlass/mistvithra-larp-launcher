@@ -21,6 +21,47 @@ import {
 
 const INTERVALS = [0, 5, 15, 30, 60, 360];
 
+/** Lines whose asset regex can be edited. Order matters: specific first. */
+const PATTERN_LINES = ["arc", "amd", "nv"] as const;
+
+const lineLabel = (line: string) =>
+  line === "nv" ? "NVIDIA" : line === "amd" ? "AMD" : line === "arc" ? "ARC" : line;
+
+/** Only used by the "reset" buttons; the backend owns the real defaults. */
+const defaultSources = () => [
+  {
+    id: "github",
+    name: "GitHub",
+    kind: "github" as const,
+    base: "https://api.github.com",
+    owner: "larpcity",
+    repo: "larp",
+    enabled: true,
+  },
+  {
+    id: "gtahub",
+    name: "GTAHub",
+    kind: "forgejo" as const,
+    base: "https://git.gtahub.st",
+    owner: "gamingwithhomie69",
+    repo: "larpcity",
+    enabled: true,
+  },
+];
+
+const defaultPatterns = (): Record<string, string> => ({
+  arc: "(?i)^larp-v.*((arc|intel).*windows|windows.*(arc|intel)).*\\.zip$",
+  amd: "(?i)^larp-v.*(amd.*windows|windows.*amd).*\\.zip$",
+  nv: "(?i)^larp-v.*windows.*(full|update).*\\.zip$",
+});
+
+const defaultKeywords = (): Record<string, string[]> => ({
+  nv: ["nvidia", "nv"],
+  amd: ["amd"],
+  arc: ["arc", "intel"],
+  linux: ["linux"],
+});
+
 /** LARPCITY's logs are coloured with ANSI escapes; the viewer shows plain text. */
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 const plain = (text: string) => text.replace(ANSI, "");
@@ -35,6 +76,23 @@ export function Diagnostics() {
   const [zipPath, setZipPath] = useState("");
   const [customInterval, setCustomInterval] = useState(String(data.config.update.customIntervalMinutes));
   const [calibrateOpen, setCalibrateOpen] = useState(false);
+  const [lineChangeAsk, setLineChangeAsk] = useState(false);
+  const [sourceDraft, setSourceDraft] = useState(data.config.sources);
+  const [patternDraft, setPatternDraft] = useState(data.config.assetPatterns);
+  const [keywordDraft, setKeywordDraft] = useState(data.config.lineKeywords);
+
+  // Keep the editors in sync when the backend normalises a saved value.
+  useEffect(() => {
+    setSourceDraft(data.config.sources);
+  }, [data.config.sources]);
+  useEffect(() => {
+    setPatternDraft(data.config.assetPatterns);
+    setKeywordDraft(data.config.lineKeywords);
+  }, [data.config.assetPatterns, data.config.lineKeywords]);
+
+  const patchSource = (index: number, patch: Partial<(typeof data.config.sources)[number]>) => {
+    setSourceDraft(sourceDraft.map((item, i) => (i === index ? { ...item, ...patch } : item)));
+  };
 
   const update = data.update;
   // The status text is derived from the version comparison, never stored.
@@ -202,6 +260,42 @@ export function Diagnostics() {
           <Stat label={t("update.nextCheck")} value={formatTime(update.nextCheck)} />
         </div>
 
+        <div className="muted small">
+          {t("update.line")}：{update.line ? lineLabel(update.line) : t("update.lineUnsupported")}
+          {update.lineManual ? `（${t("update.lineManual")}）` : ""}
+          {update.source ? ` · ${t("update.fromSource", { source: update.source })}` : ""}
+        </div>
+
+        {update.isPrerelease ? <Badge tone="warn">{t("update.betaBadge")}</Badge> : null}
+        {update.lineChange ? <Note tone="warn">{t("update.lineChange")}</Note> : null}
+        {update.lineUnknown ? <Note tone="info">{t("update.lineUnknown")}</Note> : null}
+
+        {update.assetIssue === "many" ? (
+          <div className="asset-list">
+            <div className="muted small">{t("update.assetCandidates")}</div>
+            <ul>
+              {update.assetCandidates.map((asset) => (
+                <li key={asset.name}>
+                  <span className="mono">{asset.name}</span>
+                  <span className="muted small">{formatBytes(asset.size)}</span>
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      run("asset", async () => {
+                        const next = await api.selectAsset(asset.name);
+                        setData(next);
+                      })
+                    }
+                  >
+                    {t("update.assetPick")}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {update.assetIssue === "none" ? <Note tone="warn">{t("update.assetNone")}</Note> : null}
+
         {update.versionUncertain ? (
           <Note tone="warn">
             {t("update.relUnknownModified")}
@@ -285,6 +379,12 @@ export function Diagnostics() {
               variant="primary"
               disabled={busy === "apply"}
               onClick={async () => {
+                // Crossing lines means a different shader translator: offer to
+                // drop the old cache in the same step instead of after a stutter.
+                if (update.lineChange || update.lineUnknown) {
+                  setLineChangeAsk(true);
+                  return;
+                }
                 const next = (await run("apply", () => api.updateApply(true))) as typeof data | undefined;
                 if (next) {
                   setData(next);
@@ -333,22 +433,178 @@ export function Diagnostics() {
         </div>
 
         <div className="prefs">
-          <Row label={t("update.channel")} description={t("update.channelHint")}>
-            <Segmented
-              ariaLabel={t("update.channel")}
-              value={config.channel}
-              onChange={(value) =>
-                run("channel", async () => {
-                  const next = await api.setChannel(value, true);
-                  setData(next);
+          <Row label={t("update.line")} description={t("update.lineHint")}>
+            <div className="button-row">
+              <select
+                className="select"
+                aria-label={t("update.line")}
+                value={config.route}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  run("route", async () => {
+                    const next = await api.setRoute(value);
+                    setData(next);
+                  });
+                }}
+              >
+                <option value="auto">
+                  {t("update.lineAuto")}
+                  {update.line ? `（${lineLabel(update.line)}）` : ""}
+                </option>
+                <option value="nv">NVIDIA</option>
+                <option value="amd">AMD</option>
+                <option value="arc">ARC</option>
+              </select>
+              {!update.line ? <span className="muted small">{t("update.lineUnsupported")}</span> : null}
+            </div>
+          </Row>
+
+          <Row label={t("update.includeBeta")} description={t("update.includeBetaHint")}>
+            <Switch
+              label={t("update.includeBeta")}
+              checked={config.includePrerelease}
+              onChange={(next) =>
+                run("beta", async () => {
+                  const updated = await api.saveConfig({ ...config, includePrerelease: next });
+                  setData(updated);
                 })
               }
-              options={[
-                { value: "nvidia", label: t("update.channelNvidia") },
-                { value: "amd", label: t("update.channelAmd") },
-              ]}
             />
           </Row>
+
+          <Row label={t("update.sources")} description={t("update.sourcesHint")}>
+            <span className="muted small">
+              {update.mirror || "—"}
+            </span>
+          </Row>
+          <div className="source-list">
+            {config.sources.map((source, index) => (
+              <div className="source-row" key={source.id}>
+                <Switch
+                  label={source.name}
+                  checked={source.enabled}
+                  onChange={(next) => {
+                    const sources = config.sources.map((item, i) =>
+                      i === index ? { ...item, enabled: next } : item,
+                    );
+                    run("sources", async () => {
+                      const updated = await api.setSources(sources);
+                      setData(updated);
+                    });
+                  }}
+                />
+                <span className="source-name">{source.name}</span>
+                <input
+                  className="input"
+                  value={source.base}
+                  aria-label={`${source.name} base`}
+                  onChange={(event) => patchSource(index, { base: event.target.value })}
+                />
+                <input
+                  className="input input-narrow"
+                  value={source.owner}
+                  aria-label={`${source.name} owner`}
+                  onChange={(event) => patchSource(index, { owner: event.target.value })}
+                />
+                <input
+                  className="input input-narrow"
+                  value={source.repo}
+                  aria-label={`${source.name} repo`}
+                  onChange={(event) => patchSource(index, { repo: event.target.value })}
+                />
+              </div>
+            ))}
+            <div className="button-row">
+              <Button
+                size="sm"
+                disabled={busy === "sources"}
+                onClick={() =>
+                  run("sources", async () => {
+                    const updated = await api.setSources(sourceDraft);
+                    setData(updated);
+                  })
+                }
+              >
+                {t("update.sourcesSave")}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setSourceDraft(defaultSources())}
+              >
+                {t("update.sourcesReset")}
+              </Button>
+            </div>
+          </div>
+
+          {update.sourceErrors.length > 0 ? (
+            <Note tone="warn">
+              <div>{t("update.sourceErrors")}</div>
+              <ul className="error-list">
+                {update.sourceErrors.map((item) => (
+                  <li key={item.source}>
+                    <span className="mono">{item.source}</span>：{item.error}
+                  </li>
+                ))}
+              </ul>
+            </Note>
+          ) : null}
+
+          <details className="rules">
+            <summary>{t("update.rules")}</summary>
+            <p className="muted small">{t("update.rulesHint")}</p>
+            {PATTERN_LINES.map((line) => (
+              <div className="rule-row" key={line}>
+                <span className="mono rule-label">{line.toUpperCase()}</span>
+                <input
+                  className="input"
+                  value={patternDraft[line] ?? ""}
+                  aria-label={`${line} pattern`}
+                  onChange={(event) =>
+                    setPatternDraft({ ...patternDraft, [line]: event.target.value })
+                  }
+                />
+                <input
+                  className="input"
+                  value={(keywordDraft[line] ?? []).join(",")}
+                  aria-label={`${line} keywords`}
+                  onChange={(event) =>
+                    setKeywordDraft({
+                      ...keywordDraft,
+                      [line]: event.target.value
+                        .split(",")
+                        .map((word) => word.trim())
+                        .filter(Boolean),
+                    })
+                  }
+                />
+              </div>
+            ))}
+            <div className="button-row">
+              <Button
+                size="sm"
+                disabled={busy === "rules"}
+                onClick={() =>
+                  run("rules", async () => {
+                    const updated = await api.setUpdateRules(keywordDraft, patternDraft);
+                    setData(updated);
+                  })
+                }
+              >
+                {t("update.rulesSave")}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setPatternDraft(defaultPatterns());
+                  setKeywordDraft(defaultKeywords());
+                }}
+              >
+                {t("update.sourcesReset")}
+              </Button>
+            </div>
+          </details>
 
           <Row label={t("update.interval")}>
             <div className="button-row">
@@ -537,6 +793,49 @@ export function Diagnostics() {
             </Button>
           </div>
         ) : null}
+      </Modal>
+
+      <Modal
+        open={lineChangeAsk}
+        title={t("update.lineChangeTitle")}
+        onClose={() => setLineChangeAsk(false)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setLineChangeAsk(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={async () => {
+                setLineChangeAsk(false);
+                const next = (await run("apply", () => api.updateApply(true))) as typeof data | undefined;
+                if (next) {
+                  setData(next);
+                  toast(t("toast.done"), "ok");
+                }
+              }}
+            >
+              {t("update.applyKeepCache")}
+            </Button>
+            <Button
+              variant="danger"
+              onClick={async () => {
+                setLineChangeAsk(false);
+                const next = (await run("apply", () => api.updateApply(true))) as typeof data | undefined;
+                if (next) {
+                  setData(next);
+                  const cleared = await run("apply-cache", () => api.cacheClear(true));
+                  if (cleared) setData(cleared as typeof data);
+                  toast(t("update.appliedAndCleared"), "ok");
+                }
+              }}
+            >
+              {t("update.applyClearCache")}
+            </Button>
+          </>
+        }
+      >
+        <p className="prose">{t("update.lineChangeBody")}</p>
       </Modal>
 
       <Modal

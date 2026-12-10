@@ -13,6 +13,7 @@ import type {
   MigrateOutcome,
   SpaceInfo,
   UpdatePrefs,
+  UpdateSource,
   ZipResult,
 } from "../types";
 
@@ -68,8 +69,12 @@ export const api = {
   calibrateVersion: (version: string) => invoke<Bootstrap>("calibrate_version", { version }),
   setAppearance: (appearance: string) => invoke<void>("set_appearance", { appearance }),
   setLanguage: (language: string) => invoke<void>("set_language", { language }),
-  setChannel: (channel: string, pinned: boolean) =>
-    invoke<Bootstrap>("set_channel", { channel, pinned }),
+  setRoute: (route: string) => invoke<Bootstrap>("set_route", { route }),
+  setSources: (sources: UpdateSource[]) => invoke<Bootstrap>("set_sources", { sources }),
+  setPrerelease: (enabled: boolean) => invoke<Bootstrap>("set_prerelease", { enabled }),
+  setUpdateRules: (lineKeywords: Record<string, string[]>, assetPatterns: Record<string, string>) =>
+    invoke<Bootstrap>("set_update_rules", { lineKeywords, assetPatterns }),
+  selectAsset: (name: string) => invoke<Bootstrap>("select_asset", { name }),
 };
 
 /** Turns an unknown rejection into a readable sentence. */

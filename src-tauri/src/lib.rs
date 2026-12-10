@@ -20,6 +20,7 @@ mod setup;
 mod state;
 mod sys;
 mod updater;
+mod gpu;
 mod version;
 
 use config::Config;
@@ -86,7 +87,11 @@ pub fn run() {
             commands::update_prefs,
             commands::set_appearance,
             commands::set_language,
-            commands::set_channel,
+            commands::set_route,
+            commands::set_sources,
+            commands::set_prerelease,
+            commands::set_update_rules,
+            commands::select_asset,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

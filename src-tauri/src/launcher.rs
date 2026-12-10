@@ -231,17 +231,39 @@ fn game_processes() -> Vec<u32> {
         .collect()
 }
 
-/// The window title upstream uses is `LarpCity vX.Y.Z`.
+/// The window title upstream uses is exactly `LarpCity vX.Y.Z` (older builds:
+/// `Larp vX.Y.Z`).
 ///
-/// Matching ignores case, and older builds titled the window `Larp vX.Y.Z`, so
-/// both spellings are accepted. Anything else (including this launcher's own
-/// window, `Mistvithra-LARPCITY-Launcher`) must not match.
+/// The match is deliberately strict: a loose "starts with LARPCITY" test also
+/// matched web pages whose tab title begins with the word, which made the
+/// launcher believe the game was running. Only the bare name or name + version
+/// counts, case-insensitively.
 pub fn looks_like_game_title(title: &str) -> bool {
-    let lower = title.trim().to_ascii_lowercase();
-    if lower.starts_with("larpcity") {
+    let trimmed = title.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("larpcity")
+        .or_else(|| lower.strip_prefix("larp"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    let rest = rest.trim();
+    if rest.is_empty() {
         return true;
     }
-    lower.starts_with("larp v")
+    is_version_token(rest)
+}
+
+/// `v1.2.3` (optionally with a `-suffix`), nothing else.
+fn is_version_token(text: &str) -> bool {
+    let Some(digits) = text.strip_prefix('v') else {
+        return false;
+    };
+    let core = digits.split(['-', '+']).next().unwrap_or(digits);
+    !core.is_empty()
+        && core.starts_with(|c: char| c.is_ascii_digit())
+        && core.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && digits.chars().all(|c| !c.is_whitespace())
 }
 
 /// The `vX.Y.Z` part of a game window title, if it carries one.

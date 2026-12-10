@@ -106,7 +106,7 @@ fn prune_backups(install: &Path, keep: u32) {
     if keep == 0 {
         return;
     }
-    versions.sort_by_key(|info| super::github::version_key(&info.version));
+    versions.sort_by_key(|info| crate::version::sort_key(&info.version));
     let excess = versions.len().saturating_sub(keep as usize);
     for info in versions.into_iter().take(excess) {
         let _ = std::fs::remove_dir_all(&info.path);
@@ -148,7 +148,7 @@ pub fn backups(install: &Path) -> Vec<BackupInfo> {
         });
     }
     found.sort_by(|a, b| {
-        super::github::version_key(&b.version).cmp(&super::github::version_key(&a.version))
+        crate::version::sort_key(&b.version).cmp(&crate::version::sort_key(&a.version))
     });
     found
 }

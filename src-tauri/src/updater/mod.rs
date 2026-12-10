@@ -6,7 +6,8 @@
 
 pub mod apply;
 pub mod download;
-pub mod github;
+pub mod lines;
+pub mod sources;
 
 use crate::launcher;
 use crate::paths;
@@ -48,6 +49,16 @@ pub struct ReleaseInfo {
     pub cache_label: String,
     /// File name to SHA-256, as parsed from the release notes.
     pub sha_map: BTreeMap<String, String>,
+    /// Id of the source this release was read from.
+    pub source: String,
+}
+
+/// One source that failed during the last check, kept for the UI.
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceErrorView {
+    pub source: String,
+    pub error: String,
 }
 
 /// Status values the UI understands.
@@ -62,6 +73,7 @@ pub const ACTIVITY_APPLYING: &str = "applying";
 pub const ACTIVITY_UPDATED: &str = "updated";
 pub const ACTIVITY_FAILED: &str = "failed";
 pub const ACTIVITY_DEFERRED: &str = "deferred";
+#[allow(dead_code)] // kept for the activity vocabulary the UI knows about
 pub const ACTIVITY_BLOCKED: &str = "blocked";
 
 /// One entry of the recent-release list used by the version calibration sheet.
@@ -103,6 +115,27 @@ pub struct UpdateState {
     pub skipped: bool,
     /// Newest releases for the channel, for the calibration sheet.
     pub recent: Vec<ReleaseSummary>,
+
+    /// Install line in effect: `nv`, `amd`, `arc`, or empty when unsupported.
+    pub line: String,
+    /// True when the line came from the settings instead of DXGI.
+    pub line_manual: bool,
+    /// Name of the source the newest release came from.
+    pub source: String,
+    /// Sources that failed during the last check.
+    pub source_errors: Vec<SourceErrorView>,
+    /// The chosen release is a prerelease.
+    pub is_prerelease: bool,
+    /// `none` or `many` when no unique archive could be chosen.
+    pub asset_issue: String,
+    /// Archives the user has to choose between when `asset_issue` is `many`.
+    pub asset_candidates: Vec<ReleaseAsset>,
+    /// The archive selected for download.
+    pub chosen_asset: Option<ReleaseAsset>,
+    /// The installed line differs from the target line: a FULL package is needed.
+    pub line_change: bool,
+    /// No line marker yet (first run or a hand-copied install): FULL is safest.
+    pub line_unknown: bool,
 
     pub release: Option<ReleaseInfo>,
     /// 0.0 - 1.0
@@ -149,6 +182,16 @@ impl Default for UpdateState {
             latest_version: String::new(),
             skipped: false,
             recent: Vec::new(),
+            line: String::new(),
+            line_manual: false,
+            source: String::new(),
+            source_errors: Vec::new(),
+            is_prerelease: false,
+            asset_issue: String::new(),
+            asset_candidates: Vec::new(),
+            chosen_asset: None,
+            line_change: false,
+            line_unknown: false,
             release: None,
             progress: 0.0,
             downloaded: 0,
@@ -337,7 +380,6 @@ pub fn restore(app: &AppHandle) {
     let config = state.snapshot();
     if let Ok(mut update) = state.update.lock() {
         update.installed_version = config.installed_version.clone();
-        update.channel = config.channel.as_str().to_string();
         update.last_check = persisted.last_check;
         update.backoff_until = persisted.backoff_until;
         update.backoff_reason = persisted.backoff_reason.clone();
@@ -365,48 +407,9 @@ pub fn restore(app: &AppHandle) {
 }
 
 
-/// Chooses the release asset to download.
-///
-/// Preference: the channel's UPDATE package, then a standalone `larp.exe`, and
-/// only for a machine with no usable install and no local package, the FULL zip.
-pub fn pick_asset(
-    release: &ReleaseInfo,
-    channel: &str,
-    has_install: bool,
-    has_local_package: bool,
-) -> Option<ReleaseAsset> {
-    let matching: Vec<&ReleaseAsset> = release
-        .assets
-        .iter()
-        .filter(|asset| github::asset_matches_channel(&asset.name, channel))
-        .collect();
-    let by_kind = |kind: &str| matching.iter().find(|asset| asset.kind == kind).map(|a| (*a).clone());
-    let exe = || {
-        matching
-            .iter()
-            .find(|asset| {
-                asset.name.to_ascii_lowercase().ends_with(".exe")
-                    || asset.name.to_ascii_lowercase() == "larp.exe"
-            })
-            .map(|a| (*a).clone())
-    };
-    if let Some(asset) = by_kind("update") {
-        return Some(asset);
-    }
-    if let Some(asset) = exe() {
-        return Some(asset);
-    }
-    if !has_install && !has_local_package {
-        if let Some(asset) = by_kind("full") {
-            return Some(asset);
-        }
-    }
-    // Last resort: any channel zip, still verified before use.
-    by_kind("full").or_else(|| by_kind("archive"))
-}
 
 /// SHA-256 published for an asset, following the notes' naming.
-fn sha_for_asset(release: &ReleaseInfo, asset: &ReleaseAsset, channel: &str) -> String {
+pub fn sha_for_release_asset(release: &ReleaseInfo, asset: &ReleaseAsset, channel: &str) -> String {
     if let Some(hash) = release.sha_map.get(&asset.name) {
         return hash.clone();
     }
@@ -469,124 +472,148 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
 
     let state = state_of(&app);
     let config = state.snapshot();
-    if let Ok(mut update) = state.update.lock() {
-        update.channel = config.channel.as_str().to_string();
-        update.mirror = config.update.mirror.clone();
+    let rules = lines::Rules::from_config(&config);
+    let line = crate::commands::effective_line(&config);
+    {
+        let mut update = update_mut(&state)?;
+        update.line = line.clone();
+        update.line_manual = config.route.trim() != "auto";
+        update.source.clear();
+        update.source_errors.clear();
+        update.asset_candidates.clear();
+        update.asset_issue.clear();
+        update.chosen_asset = None;
+        update.line_change = false;
     }
 
-    let etag = config.update.etag.clone();
-    let mirror = config.update.mirror.clone();
-    let channel = config.channel.as_str().to_string();
-    let have_latest = state
-        .update
-        .lock()
-        .map(|update| !update.latest_version.is_empty())
-        .unwrap_or(false);
-    let mut listing = github::list_releases(&state.http, &etag, &mirror).await;
-    if !have_latest && listing.as_ref().is_ok_and(|listing| listing.not_modified) {
-        // A 304 with nothing cached locally would leave the comparison without a
-        // right-hand side, so ask again without the validator to get the list.
-        listing = github::list_releases(&state.http, "", &mirror).await;
-    }
-
+    // Every enabled source is asked concurrently; a dead mirror only costs its
+    // own 10 s timeout and never hides the others.
+    let collected = sources::collect(&state.http, &config.sources).await;
     let mut download_needed = false;
-    let mut asset_missing = false;
-    let mut response_etag = String::new();
 
     {
         let state = state_of(&app);
         let mut update = update_mut(&state)?;
         update.last_check = now();
-        match listing {
-            Err(error) => {
-                update.activity = ACTIVITY_FAILED.into();
-                update.error = error.clone();
-                update.message = error;
-            }
-            Ok(listing) => {
-                response_etag = listing.etag.clone();
-                update.rate_remaining = listing.rate_remaining;
-                update.mirror = listing.source.clone();
-                if listing.limited {
-                    let until = if listing.retry_at > 0 {
-                        listing.retry_at
-                    } else {
-                        next_hour()
-                    };
-                    update.activity = ACTIVITY_BLOCKED.into();
-                    update.backoff_until = until;
-                    update.backoff_reason = if listing.rate_remaining >= 0 {
-                        format!("GitHub API 剩余额度 {} 次", listing.rate_remaining)
-                    } else {
-                        "GitHub 返回 403/429".into()
-                    };
+        update.rate_remaining = collected.rate_remaining;
+        update.source_errors = collected
+            .errors
+            .iter()
+            .map(|error| SourceErrorView {
+                source: error.source.clone(),
+                error: error.error.clone(),
+            })
+            .collect();
+        update.mirror = config
+            .sources
+            .iter()
+            .filter(|source| source.enabled)
+            .map(|source| source.name.clone())
+            .collect::<Vec<_>>()
+            .join(" + ");
+
+        if collected.releases.is_empty() {
+            // Nothing came back at all. Say so loudly: "up to date" here would be
+            // a lie, because nothing was compared.
+            update.activity = ACTIVITY_FAILED.into();
+            update.error = "无法检查更新".into();
+            update.message = format!("无法检查更新（{} 个源全部失败）", collected.attempted);
+            update.latest_version.clear();
+            update.release = None;
+            update.source.clear();
+        } else if line.is_empty() {
+            update.activity = ACTIVITY_IDLE.into();
+            update.message = "没有识别到受支持的显卡，请在设置里手动选择线路。".into();
+            update.latest_version.clear();
+            update.release = None;
+        } else if let Some(candidate) = lines::pick_release(
+            &collected.releases,
+            &line,
+            config.include_prerelease,
+            &rules,
+        ) {
+            update.recent = lines::summaries(&collected.releases, &line, &rules, 10);
+            let latest_changed = update.latest_version != candidate.release.version;
+            update.latest_version = candidate.release.version.clone();
+            update.source = source_name(&config, &candidate.source);
+            update.is_prerelease = candidate.channel == crate::config::CHANNEL_BETA;
+            update.prerelease_channel = update.is_prerelease;
+            update.activity = ACTIVITY_IDLE.into();
+
+            let installed_line = config.installed_line.trim().to_ascii_lowercase();
+            let line_change = installed_line != line;
+            update.line_change = line_change;
+            let has_install = crate::install::resolve(&config).is_some();
+            let has_local = local_full_package(&config).is_some();
+            // A line change cannot be layered as an UPDATE package: the shader
+            // translator differs, so the full runtime has to be installed.
+            let needs_full = line_change || installed_line.is_empty() || (!has_install && !has_local);
+
+            match lines::choose_asset(&candidate.release, &line, &rules, needs_full) {
+                lines::AssetChoice::One(asset) => {
+                    update.expected_sha = sha_for_release_asset(&candidate.release, &asset, &line);
+                    update.asset_issue.clear();
+                    update.asset_name = asset.name.clone();
+                    update.chosen_asset = Some(asset);
+                    download_needed = config.update.auto_download;
+                }
+                lines::AssetChoice::None => {
+                    update.asset_issue = "none".into();
+                    update.asset_candidates.clear();
+                    update.chosen_asset = None;
                     update.message = format!(
-                        "已退避到 {}",
-                        chrono::DateTime::from_timestamp(until, 0)
-                            .map(|time| time.with_timezone(&chrono::Local).format("%H:%M").to_string())
-                            .unwrap_or_default()
+                        "{} 没有适用于 {} 线路的安装包。",
+                        candidate.release.tag,
+                        line.to_uppercase()
                     );
-                } else if listing.not_modified {
-                    // Nothing changed upstream. Keep the release already known
-                    // and only re-derive the comparison: a 304 must never paint
-                    // "up to date" over a newer release that is already known.
-                    update.activity = ACTIVITY_IDLE.into();
-                } else {
-                    update.recent = github::summaries_for_channel(&listing.releases, &channel, 10);
-                    match github::pick_for_channel(&listing.releases, &channel) {
-                        None => {
-                            update.latest_version.clear();
-                            update.release = None;
-                            update.activity = ACTIVITY_IDLE.into();
-                            update.message = format!("{channel} 通道没有可用的发布。");
-                        }
-                        Some((release, prerelease_only)) => {
-                            let latest_changed = update.latest_version != release.version;
-                            update.prerelease_channel = prerelease_only;
-                            update.latest_version = release.version.clone();
-                            update.release = Some(release);
-                            update.activity = ACTIVITY_IDLE.into();
-                            if latest_changed && update.pending
-                                && update.pending_version != update.latest_version
-                            {
-                                // A newer release appeared while one was waiting:
-                                // only the newest is processed.
-                                update.pending = false;
-                                update.pending_version.clear();
-                                update.downloaded_path.clear();
-                                update.expected_sha.clear();
-                                update.asset_name.clear();
-                                update.apply_after = 0;
-                            }
-                        }
-                    }
                 }
-                // Low remaining quota: back off to the next hour after this result.
-                if listing.rate_remaining >= 0 && listing.rate_remaining < 5 {
-                    update.backoff_until = next_hour();
-                    update.backoff_reason = format!("GitHub API 剩余额度 {} 次，已退避", listing.rate_remaining);
+                lines::AssetChoice::Many(list) => {
+                    update.asset_issue = "many".into();
+                    update.message = format!(
+                        "{} 有 {} 个候选安装包，请手动选择。",
+                        candidate.release.tag,
+                        list.len()
+                    );
+                    update.asset_candidates = list;
+                    update.chosen_asset = None;
                 }
             }
+
+            update.release = Some(candidate.release);
+            if latest_changed && update.pending && update.pending_version != update.latest_version {
+                // A newer release appeared while one was waiting: only the newest
+                // is processed.
+                update.pending = false;
+                update.pending_version.clear();
+                update.downloaded_path.clear();
+                update.expected_sha.clear();
+                update.asset_name.clear();
+                update.apply_after = 0;
+            }
+        } else {
+            update.recent = lines::summaries(&collected.releases, &line, &rules, 10);
+            update.latest_version.clear();
+            update.release = None;
+            update.source.clear();
+            update.activity = ACTIVITY_IDLE.into();
+            update.message = format!(
+                "{} 线路没有可用的{}发布。",
+                line.to_uppercase(),
+                if config.include_prerelease {
+                    ""
+                } else {
+                    "稳定版"
+                }
+            );
         }
 
         // One place derives the comparison, for every path above.
         recompute(&mut update, &config.update.skipped);
 
-        if update.relation == crate::version::RELATION_NEWER && !update.skipped {
-            if let Some(release) = update.release.clone() {
-                let has_install = crate::install::resolve(&config).is_some();
-                let has_local = local_full_package(&config).is_some();
-                match pick_asset(&release, &channel, has_install, has_local) {
-                    Some(asset) => {
-                        update.expected_sha = sha_for_asset(&release, &asset, &channel);
-                        download_needed = config.update.auto_download;
-                    }
-                    None => asset_missing = true,
-                }
-            }
-        }
-        if asset_missing {
-            update.message = "发现新版本，但发布里没有适用于当前通道的下载文件。".into();
+        // Low remaining quota: back off to the next hour after this result.
+        if collected.rate_remaining >= 0 && collected.rate_remaining < 5 {
+            update.backoff_until = next_hour();
+            update.backoff_reason = format!("API 剩余额度 {} 次，已退避", collected.rate_remaining);
         }
 
         let interval = interval_seconds(&app);
@@ -598,10 +625,10 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
             };
     }
 
-    // Persist the ETag and the schedule outcome.
+    // Persist the schedule outcome.
     {
         let state = state_of(&app);
-        let (last_check, backoff, reason, remaining, activity, relation, installed, latest, message) = {
+        let (last_check, backoff, reason, remaining, activity, relation, installed, latest, message, source, line_now) = {
             let update = state.update.lock().map_err(|_| "更新状态损坏".to_string())?;
             (
                 update.last_check,
@@ -613,12 +640,16 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
                 update.installed_version.clone(),
                 update.latest_version.clone(),
                 update.message.clone(),
+                update.source.clone(),
+                update.line.clone(),
             )
         };
         crate::logs::log_line(
             crate::install::resolve(&config).as_deref(),
             &format!(
-                "update: check -> {activity} relation={relation} installed={} latest={}{}",
+                "update: check -> {activity} relation={relation} line={} source={} installed={} latest={}{}",
+                if line_now.is_empty() { "none" } else { line_now.as_str() },
+                if source.is_empty() { "-" } else { source.as_str() },
                 if installed.is_empty() { "unknown" } else { installed.as_str() },
                 if latest.is_empty() { "unknown" } else { latest.as_str() },
                 if message.is_empty() {
@@ -630,9 +661,6 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
         );
         {
             let mut config = state.config.lock().map_err(|_| "配置状态损坏".to_string())?;
-            if !response_etag.is_empty() {
-                config.update.etag = response_etag;
-            }
             config.update.last_check = last_check;
             config.update.backoff_until = backoff;
             config.update.backoff_reason = reason;
@@ -653,6 +681,15 @@ pub async fn check(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Display name of a source id, falling back to the id itself.
+fn source_name(config: &crate::config::Config, id: &str) -> String {
+    config
+        .sources
+        .iter()
+        .find(|source| source.id == id)
+        .map(|source| source.name.clone())
+        .unwrap_or_else(|| id.to_string())
+}
 fn update_mut<'a>(
     state: &'a tauri::State<'_, AppState>,
 ) -> Result<std::sync::MutexGuard<'a, UpdateState>, String> {
@@ -662,25 +699,31 @@ fn update_mut<'a>(
         .map_err(|_| "更新状态损坏".to_string())
 }
 
-/// Downloads the release asset chosen for the current channel.
+/// Downloads the release asset chosen for the current line.
 pub async fn download_release(app: AppHandle) -> Result<(), String> {
     let state = state_of(&app);
     let config = state.snapshot();
-    let channel = config.channel.as_str().to_string();
+    let line = crate::commands::effective_line(&config);
     let (release, asset) = {
         let update = state.update.lock().map_err(|_| "更新状态损坏".to_string())?;
         let Some(release) = update.release.clone() else {
             return Err("还没有可下载的版本，请先检查更新。".into());
         };
-        let has_install = crate::install::resolve(&config).is_some();
-        let has_local = local_full_package(&config).is_some();
-        match pick_asset(&release, &channel, has_install, has_local) {
+        // The check already picked the archive (or reported ambiguity); reuse
+        // that decision instead of guessing again here.
+        match update.chosen_asset.clone() {
             Some(asset) => (release, asset),
-            None => return Err("该发布里没有适用于当前通道的下载文件。".into()),
+            None => {
+                return Err(if update.asset_issue == "many" {
+                    "该发布有多个候选安装包，请先手动选择一个。".into()
+                } else {
+                    "该发布里没有适用于当前线路的下载文件。".into()
+                })
+            }
         }
     };
 
-    let expected = sha_for_asset(&release, &asset, &channel);
+    let expected = sha_for_release_asset(&release, &asset, &line);
     let dest = paths::scratch_dir().join(&asset.name);
     if let Some(parent) = dest.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -877,6 +920,25 @@ pub async fn apply_now(app: AppHandle, manual: bool) -> Result<apply::ApplyOutco
     emit(&app);
 
     let old_version = config.installed_version.clone();
+    // Which line/channel this runtime will represent, recorded on success.
+    let applied_line = {
+        let update = state.update.lock().map_err(|_| "更新状态损坏".to_string())?;
+        if update.line.is_empty() {
+            crate::commands::effective_line(&config)
+        } else {
+            update.line.clone()
+        }
+    };
+    let applied_channel = if state
+        .update
+        .lock()
+        .map(|update| update.is_prerelease)
+        .unwrap_or(false)
+    {
+        crate::config::CHANNEL_BETA.to_string()
+    } else {
+        crate::config::CHANNEL_STABLE.to_string()
+    };
     let install_for_task = install.clone();
     let archive_path = PathBuf::from(&archive);
     let version_for_task = version.clone();
@@ -914,6 +976,10 @@ pub async fn apply_now(app: AppHandle, manual: bool) -> Result<apply::ApplyOutco
                     .map(|parsed| parsed.as_tag())
                     .unwrap_or_else(|| format!("v{}", outcome.version));
                 crate::version::record(&mut config.exe_records, &outcome.version, &hash);
+                // Marker: the line and channel this runtime came from, so the next
+                // check knows an UPDATE package may be layered on top of it.
+                config.installed_line = applied_line.clone();
+                config.installed_channel = applied_channel.clone();
             }
             let _ = state.save_config();
             {
@@ -977,7 +1043,7 @@ fn config_channel_is_amd(state: &tauri::State<'_, AppState>) -> bool {
     state
         .config
         .lock()
-        .map(|config| config.channel == crate::config::Channel::Amd)
+        .map(|config| config.route == crate::config::LINE_AMD)
         .unwrap_or(false)
 }
 
@@ -1024,10 +1090,10 @@ pub fn rollback_now(app: &AppHandle) -> Result<String, String> {
 /// Adds a version to the skip list so it is never offered again.
 pub fn skip_version(app: &AppHandle, version: &str) -> Result<(), String> {
     let state = state_of(app);
-    let normalized = github::normalize_version(version);
+    let normalized = crate::version::normalize(version);
     {
         let mut config = state.config.lock().map_err(|_| "配置状态损坏".to_string())?;
-        if !config.update.skipped.iter().any(|item| github::normalize_version(item) == normalized) {
+        if !config.update.skipped.iter().any(|item| crate::version::normalize(item) == normalized) {
             config.update.skipped.push(normalized.clone());
         }
     }
@@ -1225,49 +1291,50 @@ mod state_tests {
 mod network_tests {
     use super::*;
 
-    /// Live check against api.github.com. Ignored by default:
+    /// Live check against every configured source. Ignored by default:
     /// `cargo test --lib -- --ignored`.
     #[tokio::test]
     #[ignore = "hits the network"]
-    async fn live_list_selects_the_renamed_windows_asset() {
+    async fn live_sources_pick_a_windows_package_for_the_line() {
         let client = reqwest::Client::builder()
             .user_agent("Mistvithra-LARPCITY-Launcher-test")
             .build()
             .expect("client");
-        let listing = github::list_releases(&client, "", "github")
-            .await
-            .expect("release listing");
-
-        let (release, prerelease_only) =
-            github::pick_for_channel(&listing.releases, "nvidia").expect("nvidia release");
-        assert!(!prerelease_only, "the NVIDIA channel must resolve to a stable release");
-
-        // v1.2.0 renamed the packages from `-windows-nvidia-` to plain `-windows-`;
-        // the channel filter has to keep working after that.
-        let order = crate::version::compare(&release.version, "1.2.0").expect("comparable");
-        assert_ne!(order, std::cmp::Ordering::Less, "unexpected newest {}", release.version);
-
-        let asset = pick_asset(&release, "nvidia", true, true).expect("nvidia asset");
-        let lower = asset.name.to_ascii_lowercase();
-        assert!(lower.contains("windows"), "asset name {}", asset.name);
-        assert!(!lower.contains("amd"), "AMD asset picked for the NVIDIA channel: {}", asset.name);
-        assert!(!lower.contains("linux"), "Linux asset picked for Windows: {}", asset.name);
+        let sources = crate::config::UpdateSource::defaults();
+        let collected = sources::collect(&client, &sources).await;
         assert!(
-            lower.contains("update") || lower.ends_with(".exe"),
-            "expected the UPDATE package or an exe, got {}",
-            asset.name
+            !collected.releases.is_empty(),
+            "no source answered: {:?}",
+            collected
+                .errors
+                .iter()
+                .map(|error| format!("{}: {}", error.source, error.error))
+                .collect::<Vec<_>>()
         );
 
-        let summaries = github::summaries_for_channel(&listing.releases, "nvidia", 10);
-        assert!(!summaries.is_empty(), "calibration list is empty");
-        assert_eq!(summaries[0].version, release.version);
+        let rules = lines::Rules {
+            keywords: crate::config::default_line_keywords(),
+            patterns: crate::config::default_asset_patterns(),
+        };
+        let candidate = lines::pick_release(&collected.releases, "nv", false, &rules)
+            .expect("a stable NVIDIA release");
+        assert!(!candidate.release.prerelease);
 
-        // The exact state from the bug report: installed equals the newest release.
+        match lines::choose_asset(&candidate.release, "nv", &rules, false) {
+            lines::AssetChoice::One(asset) => {
+                let lower = asset.name.to_ascii_lowercase();
+                assert!(lower.contains("windows"), "asset name {}", asset.name);
+                assert!(!lower.contains("amd"), "AMD package for NV: {}", asset.name);
+                assert!(!lower.contains("linux"), "Linux package for Windows: {}", asset.name);
+            }
+            _ => panic!("expected one NV archive for {}", candidate.release.tag),
+        }
+
+        // Same version on both sides must derive as "equal", never "newer".
         let mut state = UpdateState::default();
-        state.installed_version = release.version.clone();
-        state.latest_version = release.version.clone();
+        state.installed_version = candidate.release.version.clone();
+        state.latest_version = candidate.release.version.clone();
         recompute(&mut state, &[]);
         assert_eq!(state.relation, crate::version::RELATION_EQUAL);
-        assert!(!state.skipped);
     }
 }

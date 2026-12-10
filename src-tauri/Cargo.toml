@@ -1,6 +1,6 @@
 [package]
 name = "larpcity-launcher"
-version = "1.0.4"
+version = "1.0.5"
 description = "Mistvithra LARPCITY Launcher - Windows-only launcher for the LARPCITY compatibility layer"
 authors = ["Mistvithra"]
 edition = "2021"
@@ -37,6 +37,7 @@ chrono = "0.4"
 winreg = "0.55"
 zip = "4"
 urlencoding = "2"
+regex = "1"
 
 [profile.release]
 codegen-units = 1
